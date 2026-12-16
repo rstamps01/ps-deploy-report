@@ -17,10 +17,36 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 - `bash scripts/quality-gate.sh` green after the fixes (coverage 75%).
 - Never switch branches in `~/vast-asbuilt-reporter`; it is the owner's demo/main checkout on `develop`.
 
+## Owner rule 2026-12-16 (supersedes the restore question)
+
+Nothing existing on a cluster is ever edited or overwritten (`cluster-safety-18`, SAFE-1 on
+`fix/SAFE-1-cluster-no-write`). `30f5c7d` replaced the `switch_mapping.json` backup/restore: the tool runs from a
+new `mktemp -d /tmp/asbuilt_lldp.XXXXXXXX` folder, a base64 wrapper redirects `SWITCH_MAPPING_FILE` and `LOG_DIR`
+into it, only `AUDITED_TOOL_VERSIONS` run, `/userdata/switch_mapping.json` is fingerprinted read-only before and
+after, and step 6 removes the folder (also on failure/cancel; Reporter helper uses a `finally`). Gate green.
+
 ## Next
 
-- **N11:** apply the owner's answer on the failed `switch_mapping.json` restore (below), re-run the gate, push,
-  open the PR to `develop` (body: summary, behavior change, test evidence, lab gate N12 still open).
+- **Review follow-ups for `30f5c7d`** (independent review 2026-12-16):
+  - Blocker: pin the audited bytes, not just `__version__`: add `AUDITED_TOOL_SHA256 =
+    ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",)` (v1.0.1) and have the wrapper hash the
+    file before `exec_module`; exit 4 on mismatch.
+  - Blocker: a step 3 timeout (900 s, no PTY) leaves the remote python running, and it can re-create the run dir
+    after cleanup (`os.makedirs` in the tool). Run it as `timeout -k 10 870 python3 ...`; in `_step_cleanup` run
+    `pkill -u "$(id -un)" -f -- <run_dir>` before `rm -rf`, then re-check `test ! -e`.
+  - `python3 -B -E -s -c ...` so no bytecode or user site is touched before the wrapper starts.
+  - Guard: append `|| echo FPERR` to `stat`/`sha256sum`; print `guard-unknown` when either fingerprint has FPERR
+    (fail or flag the step); use `%y %z` (ns times). A missing guard marker should fail the step (update
+    `test_missing_guard_line_warns_but_passes`).
+  - `mktemp`: take the last stdout line matching `RUN_DIR_RE` (a `.bashrc` echo would orphan the dir).
+  - `wget --no-hsts` when `remote_dir` is set (wget may write `~/.wget-hsts`), or use `curl -fsS -o`.
+  - Tests: a fixture with the real v1.0.1 source (not in git: download in the test or skip offline? decide; the
+    customer capture stays out of git), a fake `clush` on PATH and a temp HOME, asserting the exact files
+    created; failing `stat` / unreadable file cases; cancel via `_check_cancel` between steps (expects `[1, 6]`).
+  - Nits: per-step UI route leaves the dir if stopped after step 1 (show a "run Clean Up" hint); also check
+    `mod.LOG_DIR == os.path.expanduser('~/logs')`.
+- **N11:** after the follow-ups, re-run the gate, push, open the PR to `develop` (body: summary, behavior change,
+  no-write design, test evidence, lab gate N12 still open). The restore question below is moot.
 - Rebase on `develop` once PR #54 (TP-4 per-cluster bundles) merges; TP-4 touches `result_bundler.py` and
   `result_scanner.py`, which NET-7 also changes (vnetmap categories glob both prefixes, sort by filename timestamp).
 - **N12 (owner):** lab run on a cluster with LLDP active; sanitized output into `tests/fixtures/vnetmap_lldp/`.
