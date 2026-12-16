@@ -4009,14 +4009,16 @@ class VastReportBuilder:
                 overview_style,
             )
         )
+        port_mapping_section = data.get("sections", {}).get("port_mapping", {})
+        port_mapping_data = port_mapping_section.get("data", {}) if isinstance(port_mapping_section, dict) else {}
+        for note in self._port_map_source_notes(port_mapping_data):
+            content.append(Paragraph(xml_escape(note), overview_style))
         content.append(Spacer(1, 16))
 
         # Determine diagram mode from config
         diagram_mode = self.config.network_diagram.get("mode", "detailed")
 
         # Prepare shared data for either renderer
-        port_mapping_section = data.get("sections", {}).get("port_mapping", {})
-        port_mapping_data = port_mapping_section.get("data", {}) if isinstance(port_mapping_section, dict) else {}
         hardware_inventory = data.get("hardware_inventory", {})
 
         cboxes_data = hardware_inventory.get("cboxes") or {}
@@ -4028,6 +4030,13 @@ class VastReportBuilder:
         dboxes_list = list(dboxes_data.values()) if isinstance(dboxes_data, dict) else dboxes_data
         eboxes_list = list(eboxes_data.values()) if isinstance(eboxes_data, dict) else eboxes_data
         switches_list = switches_data if isinstance(switches_data, list) else []
+        # NET-7: LLDP switches missing from VMS are drawn, but stay out of the hardware inventory.
+        known_switch_keys = {sw.get("mgmt_ip") for sw in switches_list if isinstance(sw, dict)}
+        switches_list = switches_list + [
+            sw
+            for sw in port_mapping_data.get("unregistered_switches") or []
+            if isinstance(sw, dict) and sw.get("mgmt_ip") not in known_switch_keys
+        ]
 
         cnodes_data = hardware_inventory.get("cnodes") or {}
         dnodes_data = hardware_inventory.get("dnodes") or {}
@@ -4260,6 +4269,27 @@ class VastReportBuilder:
                     }
         return out
 
+    @staticmethod
+    def _port_map_source_notes(port_mapping_data: Dict[str, Any]) -> List[str]:
+        """Plain-text lines naming the port-map source and any LLDP switch missing from VMS.
+
+        Args:
+            port_mapping_data: ``sections.port_mapping.data`` from the extractor.
+
+        Returns:
+            Lines to render under the section overview (empty when the source is unknown).
+        """
+        data_source = str(port_mapping_data.get("data_source") or "")
+        notes: List[str] = []
+        if data_source == "lldp":
+            notes.append("Source: LLDP from nodes (vnetmap_lldp.py); switch credentials not used.")
+        elif data_source and data_source != "Unknown":
+            notes.append(f"Source: {data_source}.")
+        for sw in port_mapping_data.get("unregistered_switches") or []:
+            if isinstance(sw, dict) and (sw.get("name") or sw.get("mgmt_ip")):
+                notes.append(f"Switch not registered in VMS: {sw.get('name') or sw.get('mgmt_ip')}")
+        return notes
+
     def _create_vnetmap_topology_tables(
         self,
         port_map: List[Dict[str, Any]],
@@ -4452,6 +4482,8 @@ class VastReportBuilder:
                 overview_style,
             )
         )
+        for note in self._port_map_source_notes(port_mapping_data):
+            content.append(Paragraph(xml_escape(note), overview_style))
         if port_mapping_data.get("partial") and port_mapping_data.get("partial_reason"):
             content.append(
                 Paragraph(
@@ -4474,8 +4506,9 @@ class VastReportBuilder:
             content.append(Paragraph("No port mapping data available", styles["Normal"]))
             return content
 
-        # --- Vnetmap Topology Detail ---
-        if port_mapping_data.get("data_source", "").startswith("vnetmap"):
+        # --- Vnetmap Topology Detail (vnetmap or vnetmap_lldp) ---
+        data_source = port_mapping_data.get("data_source", "")
+        if data_source.startswith("vnetmap") or data_source == "lldp":
             content.extend(self._create_vnetmap_topology_tables(port_map, switches, styles))
 
         # The legacy per-leaf-switch "Switch N Port-to-Device Mapping" and the
