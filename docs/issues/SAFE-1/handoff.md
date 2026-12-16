@@ -14,6 +14,22 @@ Start here. Code and git outrank this file. Findings: [`spec.md`](spec.md). Stan
 
 ## Next (each item: own branch or this one, guardrail test that records every remote command, owner approval to re-enable)
 
+0. **Review follow-ups for this PR** (independent review 2026-12-16, no blockers):
+   - Reject blocked ids on the server before any probe: drop them in `OneShotRunner.__init__` (pre-validation
+     builds node/internet probes and the vperfsanity VIP-pool `authenticate()` from raw ids,
+     `oneshot_runner.py` ~L33, ~L482, ~L571, ~L1140; also `app.py` ~L1164, ~L1221) and return 403 from
+     `advanced_ops.start_workflow` (~L284; `_resolve_cluster_scripts_dir` authenticates at ~L368 before the
+     guard). The token fallback in `authenticate()` can otherwise leave a 30-day API token.
+   - Record a blocked op as `blocked`/`skipped` with the reason, not `failed` (`oneshot_runner.py` ~L1657–1679,
+     `advanced_ops.py` ~L474); drop the duplicate emit inside `run_step`.
+   - Derive `enabled = "<id>" not in BLOCKED_WORKFLOWS`; set the `advanced_ops.py` fallback definitions
+     (~L140–173) to `enabled: False`.
+   - Strengthen `tests/test_cluster_safety.py`: patch `socket.socket.connect` to raise, assert
+     `wf._script_runner is None`, add One-Shot (`run_prevalidation`, `run_all`) and Advanced Ops coverage;
+     assert on the `/advanced-ops/workflows` JSON instead of grepping templates.
+   - Docs still list them as available: `README.md` ~L339–341, `docs/ADVANCED-OPERATIONS.md` (~L11, ~L45,
+     ~L93+), `docs/POST-INSTALL-VALIDATION.md`, tooltip `reporter.html` ~L273, VIP Pool label
+     `advanced_ops.html` ~L70, defaults `config.yaml.template` ~L260–264 and `advanced_config.html` ~L366–394.
 1. **Owner decisions (ask first):** keep vnetmap.py running until its rework lands, or block it too; remove
    the API token fallback or create-and-revoke within the run; whether a hotfix release is wanted for the
    field (v1.6.2 has all of the blocked behavior).
