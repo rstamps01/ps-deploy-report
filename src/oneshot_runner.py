@@ -194,7 +194,12 @@ class OneShotRunner:
         config_path: Optional[str] = None,
         use_default_creds: bool = False,
     ):
-        self._selected_ops = selected_ops
+        from workflows.cluster_safety import blocked_ids, blocked_message
+
+        # SAFE-1: blocked ids never reach pre-validation (node/internet probes, the vperfsanity
+        # VIP-pool login) or the operations phase.
+        blocked = blocked_ids(selected_ops)
+        self._selected_ops = [op for op in selected_ops if op not in blocked]
         self._credentials = credentials
         self._include_report = include_report
         self._include_health = include_health
@@ -203,6 +208,11 @@ class OneShotRunner:
         self._config_path = config_path
         self._use_default_creds = use_default_creds
         self._state = OneShotState()
+        for op_id in blocked:
+            self._emit("warn", f"Skipping {op_id}: {blocked_message(op_id)}")
+            for cat in self._categories_for(self._OP_CATEGORY_MAP.get(op_id, op_id)):
+                self._state.operation_results[cat] = "skipped"
+                self._state.operation_details[cat] = blocked_message(op_id)
         self._lock = threading.Lock()
         self._tunnel = None
         self._tunnel_address: Optional[str] = None

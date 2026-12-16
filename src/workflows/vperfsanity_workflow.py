@@ -38,7 +38,7 @@ class VperfsanityWorkflow:
 
     name = "VAST vperfsanity"
     description = "Run vperfsanity for storage performance validation"
-    enabled = False  # SAFE-1: see workflows.cluster_safety
+    enabled = "vperfsanity" not in BLOCKED_WORKFLOWS
     min_vast_version = "5.0"
 
     PACKAGE_NAME = "vperfsanity-latest-stable.tar.gz"
@@ -123,9 +123,7 @@ class VperfsanityWorkflow:
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
         if "vperfsanity" in BLOCKED_WORKFLOWS:
-            result = blocked_result("vperfsanity")
-            self.emit("error", str(result["message"]))
-            return dict(result)
+            return dict(blocked_result("vperfsanity"))
         step_methods = {
             1: self._step_deploy_package,
             2: self._step_extract_package,

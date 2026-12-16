@@ -8,11 +8,17 @@ The **Reporter** page (`/reporter`) is the primary user-facing interface for pos
 
 - **Switch Placement Mode:** Auto/Manual toggle with rack and switch discovery, manual switch entry, and placed switches table
 - **Reporter Checklist:** Pre-Validation (recommended), Run Reporter (as-built report generation), and optional Health Check with tier-based logic
-- **One-Shot Mode:** Toggle to select multiple validation operations (vnetmap, support tools, vperfsanity, log bundle, switch config, network config) to run sequentially with auto-bundling
+- **One-Shot Mode:** Toggle to select multiple validation operations (vnetmap, switch config, network config) to run sequentially with auto-bundling
 - **VAST Logo Progress Indicator:** Visual progress with fill animation, percentage, and stopwatch timer
 - **Operation Badges:** Color-coded badges (Net Test, Sys Test, Perf Test, Pull Logs, Pull Config, Recommended, Optional) on each operation
 
 The Advanced Operations page described below provides the same workflows in a step-by-step developer interface, accessible only with `--dev-mode`.
+
+> **Disabled workflows (SAFE-1).** VAST Support Tools, vperfsanity and VMS Log Bundle are disabled until
+> they are reworked so that nothing existing on the cluster is edited, overwritten or removed. They are
+> hidden on both pages, the server refuses to start them (HTTP 403, also from the Test Suite), and every
+> step returns a "Blocked" result without contacting the cluster. Their sections below describe the
+> behaviour they had before they were disabled. Results from earlier runs can still be browsed.
 
 ## Prerequisites
 
@@ -42,7 +48,7 @@ When enabled, the following links appear in the navigation bar:
 | **API Username/Password** | All workflows | `support` / `654321` | VAST API credentials (support account) |
 | **Node SSH User/Password** | Most workflows | `vastdata` / `vastdata` | SSH credentials for CNodes |
 | **Switch SSH User/Password** | Switch workflows | `cumulus` / `Vastdata1!` | SSH credentials for switches |
-| **VIP Pool Name** | vperfsanity | `main` | VIP pool name for performance testing. Must exist and have VIPs assigned to CNodes; One-Shot pre-validation checks this and lists the cluster's protocol pools when it does not. |
+| **VIP Pool Name** | vperfsanity (disabled) | `main` | VIP pool name for performance testing. Must exist and have VIPs assigned to CNodes; One-Shot pre-validation checks this and lists the cluster's protocol pools when it does not. |
 
 **Global Setting — Autofill Passwords:** A toggle switch in the Connection Settings tile (above the Advanced menu) auto-populates standard credentials when set to Enable (default). Set to Disable to enter custom credentials for non-standard configurations. When default passwords are enabled, `support`/`654321` is used for all operations except vperfsanity, which is automatically overridden to `admin`/`123456` (the only operation requiring admin access). If the admin password has been changed on the cluster, disable the toggle and enter the current admin credentials manually.
 
@@ -92,6 +98,9 @@ Validates network topology using VAST's vnetmap.py script.
 
 ### VAST Support Tools (5 steps)
 
+**Disabled (SAFE-1):** it overwrites and re-owns `/vast/data/vast_support_tools.py`, and the tool
+appends to and rotates the existing `/vast/data/support-checks/support-checks.log`.
+
 Runs VAST's diagnostic script inside the cluster container.
 
 | Step | Name | Description |
@@ -108,6 +117,9 @@ workflow finds the wrapper on the VMS host and places the script beside it. Step
 reason, when the tool cannot start (exit code 127), times out, or exits non-zero without output.
 
 ### vperfsanity Performance Test (7 steps)
+
+**Disabled (SAFE-1):** before creating anything it deletes existing `vperfsanity` views in every
+tenant and the `vperfsanity` view policy and user, force-unmounts `/mnt/vperfsanity` and stops elbencho.
 
 User-initiated storage performance validation using the vperfsanity test suite. Includes automated cross-tenant cleanup to prevent bucket name conflicts.
 
@@ -138,6 +150,8 @@ Run All and to the Test Suite.
 CNodes, and lists the cluster's protocol pools.
 
 ### VMS Log Bundle (5 steps)
+
+**Disabled (SAFE-1):** it runs `sudo rm -rf` on the fixed path `/tmp/vast_log_bundle` before staging logs.
 
 Collects VMS logs for support analysis.
 
@@ -272,10 +286,9 @@ Run multiple operations sequentially in a single pass with automated pre-validat
 - Cluster API reachability
 - Node SSH connectivity (warn with proceed/stop option on failure)
 - Switch SSH connectivity (warn with proceed/stop option on failure)
-- Cluster outbound internet access (required when vnetmap, support tools, or vperfsanity is selected)
+- Cluster outbound internet access (required when vnetmap is selected)
 - Tool freshness (warn if any cached tools are >10 days old)
-- vperfsanity VIP pool (fail if the pool does not exist or none of its VIPs are assigned to a CNode)
-- vperfsanity duration notice (1-4 hours on large clusters)
+- vperfsanity VIP pool and duration notice (only while vperfsanity is enabled; it is disabled under SAFE-1)
 
 The Test Suite waits up to 15 minutes for pre-validation and never starts execution without its results.
 

@@ -5,7 +5,7 @@ moved or removed. Only files a workflow adds for testing may be touched, and it 
 afterwards. A workflow listed here refuses every step until it is reworked to follow that rule.
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterable, List
 
 BLOCKED_WORKFLOWS: Dict[str, str] = {
     "vperfsanity": (
@@ -28,6 +28,15 @@ def blocked_message(workflow_id: str) -> str:
     )
 
 
+def blocked_ids(workflow_ids: Iterable[str]) -> List[str]:
+    """The requested workflow ids that are blocked, in request order."""
+    return [wf_id for wf_id in workflow_ids if wf_id in BLOCKED_WORKFLOWS]
+
+
 def blocked_result(workflow_id: str) -> Dict[str, Any]:
-    """Step result returned for every step of a blocked workflow; nothing is sent to the cluster."""
-    return {"success": False, "blocked": True, "message": blocked_message(workflow_id)}
+    """Step result returned for every step of a blocked workflow; nothing is sent to the cluster.
+
+    ``skipped`` makes both runners stop the workflow without counting it as failed or running
+    its cleanup steps, which would themselves contact the cluster.
+    """
+    return {"success": False, "skipped": True, "blocked": True, "message": blocked_message(workflow_id)}

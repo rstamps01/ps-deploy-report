@@ -27,7 +27,7 @@ class LogBundleWorkflow:
 
     name = "VMS Log Bundle"
     description = "Collect VMS log bundle for support analysis"
-    enabled = False  # SAFE-1: see workflows.cluster_safety
+    enabled = "log_bundle" not in BLOCKED_WORKFLOWS
     min_vast_version = "5.0"
 
     LOG_DIRS = [
@@ -104,9 +104,7 @@ class LogBundleWorkflow:
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
         if "log_bundle" in BLOCKED_WORKFLOWS:
-            result = blocked_result("log_bundle")
-            self.emit("error", str(result["message"]))
-            return dict(result)
+            return dict(blocked_result("log_bundle"))
         step_methods = {
             1: self._step_discover_sizes,
             2: self._step_confirm_collection,

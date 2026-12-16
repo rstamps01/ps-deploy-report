@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from workflows import WorkflowRegistry, get_cleanup_plan  # noqa: E402
@@ -76,6 +78,7 @@ def _runner(ops, cancel_event=None):
     )
 
 
+@pytest.mark.usefixtures("cluster_writes_unblocked")
 class TestOneShotRunsCleanup:
     @patch("workflows.WorkflowRegistry")
     def test_cleanup_runs_after_step4_failure(self, MockWR):

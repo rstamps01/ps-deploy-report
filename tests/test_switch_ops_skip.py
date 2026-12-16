@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from workflows import WorkflowRegistry  # noqa: E402
@@ -125,6 +127,7 @@ class TestOneShotRecordsSkipped:
         assert runner._state.operation_results["vnetmap"] == "skipped"
         assert runner._state.operation_results["vnetmap_output"] == "skipped"
 
+    @pytest.mark.usefixtures("cluster_writes_unblocked")
     @patch("workflows.WorkflowRegistry")
     def test_failed_step_records_step_and_message(self, MockWR):
         wf = MagicMock()

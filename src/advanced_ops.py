@@ -22,6 +22,13 @@ logger = get_logger(__name__)
 TRANSCRIPT_TIER = "transcript"
 
 
+def is_blocked_workflow(workflow_id: str) -> bool:
+    """True when SAFE-1 blocks the workflow; it must not start or contact the cluster."""
+    from workflows.cluster_safety import BLOCKED_WORKFLOWS
+
+    return workflow_id in BLOCKED_WORKFLOWS
+
+
 class StepStatus(Enum):
     """Status of a workflow step."""
 
@@ -137,7 +144,7 @@ class AdvancedOpsManager:
                 "name": "VAST Support Tools",
                 "description": "Run vast_support_tools.py for diagnostics",
                 "min_vast_version": "5.0",
-                "enabled": True,
+                "enabled": False,
                 "steps": [
                     {
                         "id": 1,
@@ -155,7 +162,7 @@ class AdvancedOpsManager:
                 "name": "vperfsanity Performance Test",
                 "description": "Run vperfsanity performance validation",
                 "min_vast_version": "5.0",
-                "enabled": True,
+                "enabled": False,
                 "steps": [
                     {"id": 1, "name": "Download Package", "description": "Download vperfsanity package"},
                     {"id": 2, "name": "Prepare Infrastructure", "description": "Set up test environment"},
@@ -170,7 +177,7 @@ class AdvancedOpsManager:
                 "name": "VMS Log Bundle",
                 "description": "Collect VMS log bundle for support",
                 "min_vast_version": "5.0",
-                "enabled": True,
+                "enabled": False,
                 "steps": [
                     {"id": 1, "name": "Discover Log Sizes", "description": "Check available log sizes"},
                     {"id": 2, "name": "Confirm Collection", "description": "User confirmation for large bundles"},
@@ -291,6 +298,9 @@ class AdvancedOpsManager:
             workflow = self._workflows.get(workflow_id)
             if not workflow:
                 logger.error(f"Workflow not found: {workflow_id}")
+                return False
+            if is_blocked_workflow(workflow_id):
+                logger.warning(f"Refusing blocked workflow: {workflow_id} (SAFE-1)")
                 return False
 
             # Initialize state
@@ -425,6 +435,10 @@ class AdvancedOpsManager:
         try:
             if self._cancel_event.is_set():
                 result = StepResult(StepStatus.SKIPPED, "Cancelled by user")
+            elif is_blocked_workflow(workflow_id):
+                from workflows.cluster_safety import blocked_message
+
+                result = StepResult(StepStatus.SKIPPED, blocked_message(workflow_id))
             else:
                 # Get the workflow instance and execute the step
                 with self._lock:
