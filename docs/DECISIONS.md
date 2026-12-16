@@ -13,6 +13,12 @@ Append-only decision log (ADR-lite) **and** working-memory ledger for the agenti
 
 ## Decisions (newest first)
 
+### 2026-12-16 — NET-7 owner answers (Auto fallback, restore failure, clush coverage)
+- **Auto fallback:** confirmed as built. Auto falls back to LLDP only when every switch login fails; with a single switch, any login failure triggers it. **Direction:** move to `vnetmap_lldp` as the only source once it is validated across all scenarios (Tech Port, VMS HTTPS, Teleport, CBox/DBox and EBox, L2 and L3, partial LLDP).
+- **`switch_mapping.json` restore failure in step 3:** open. The owner asked for the pros and cons of failing the step versus today's warning (backup path reported, step passes); decide before the NET-7 PR.
+- **`clush -a` node coverage:** must be re-run on the lab cluster with LLDP active before the v1.6.3 cut; procedure given to the owner 2026-12-16.
+- **Approver:** user (2026-12-16).
+
 ### 2026-11-11 — v1.6.3 scope: critical fixes + NET-7 (vnetmap_lldp)
 - **Scope:** v1.6.3 carries FR-16, TP-4, FR-10, FR-11, OBS-1, TP-3, HCF-3, FR-7 and NET-7 in one release. This is a deliberate exception to patch-only semver; the release notes name the two behavior changes (HCF-3, NET-7). FR-8/9/13–15, HUB-1–9 and DATA-1 move to v1.7.0. TP-3 moves to v1.7.0 if it cannot be reproduced before the cut.
 - **HCF-3:** moves from v1.7.0 to v1.6.3; default `health_check.alarms.fail_on: critical` (critical fails, major warns; `none` restores the old behavior).
