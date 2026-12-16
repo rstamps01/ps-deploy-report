@@ -2748,8 +2748,23 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                 len(switch_password_by_ip),
             )
 
-        # Optional: run vnetmap workflow before data collection
-        if has_vnetmap:
+        # Optional: run the port-map workflow before data collection. NET-7: the
+        # operator picks vnetmap (switch login), LLDP from the nodes, or Auto, which
+        # falls back to LLDP only when the login fails on every switch.
+        from workflows.topology_source import (
+            SOURCE_LLDP,
+            SOURCE_VNETMAP,
+            normalize_topology_source,
+            select_topology_source,
+        )
+
+        port_map_source = normalize_topology_source(params.get("vnetmap_source"))
+        has_switch_creds = bool(params.get("switch_password") or switch_password_candidates)
+        next_port_map_source = select_topology_source(port_map_source, has_switch_creds) if has_vnetmap else None
+        vnetmap_outcome: Optional[Dict[str, Any]] = None
+        produced_port_map_source: Optional[str] = None
+        if has_vnetmap and next_port_map_source == SOURCE_VNETMAP:
+            vnetmap_outcome = {}
             _check_cancel(app)
             _update_progress(app, "JOB_PROGRESS", "vnetmap", phase_start["vnetmap"], "Running Vnetmap workflow...")
             job_logger.info("Starting Vnetmap workflow (6 steps)...")
@@ -2813,6 +2828,8 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                     for step_id in range(1, 7):
                         _check_cancel(app)
                         step_result = vnetmap_wf.run_step(step_id)
+                        if step_id == 4:
+                            vnetmap_outcome = step_result
                         if step_result.get("skipped"):
                             job_logger.info("Vnetmap skipped: %s", step_result.get("message"))
                             break
@@ -2825,8 +2842,25 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                             break
                     else:
                         job_logger.info("Vnetmap workflow completed — fresh output available")
+                        produced_port_map_source = SOURCE_VNETMAP
             except Exception as vn_exc:
                 job_logger.warning("Vnetmap workflow failed (%s) — continuing with existing data", vn_exc)
+
+            next_port_map_source = select_topology_source(port_map_source, has_switch_creds, vnetmap_outcome)
+            if next_port_map_source == SOURCE_LLDP:
+                job_logger.warning(
+                    "Switch login failed on every switch — mapping ports from LLDP on the nodes (vnetmap_lldp.py)"
+                )
+
+        if has_vnetmap and next_port_map_source == SOURCE_LLDP:
+            _check_cancel(app)
+            _update_progress(
+                app, "JOB_PROGRESS", "vnetmap", phase_start["vnetmap"], "Mapping ports from LLDP on the nodes..."
+            )
+            if vnetmap_outcome is None and port_map_source != SOURCE_LLDP:
+                job_logger.info("No switch credentials — mapping ports from LLDP on the nodes (vnetmap_lldp.py)")
+            if _run_lldp_workflow_for_job(app, params, seg_cp, job_logger):
+                produced_port_map_source = SOURCE_LLDP
 
         # Collect data
         _check_cancel(app)
@@ -2922,14 +2956,20 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
         )
         use_vnetmap = False
         if params.get("enable_port_mapping"):
-            vnetmap_file = _find_latest_vnetmap_output(params["cluster_ip"], cluster_key=seg_key)
-            if vnetmap_file:
-                job_logger.info("Found vnetmap output: %s — using as port mapping source", vnetmap_file.name)
+            found = _find_latest_topology_output(
+                params["cluster_ip"],
+                cluster_key=seg_key,
+                requested=port_map_source,
+                produced=produced_port_map_source,
+            )
+            if found:
+                vnetmap_file, found_source = found
+                job_logger.info("Found %s output: %s — using as port mapping source", found_source, vnetmap_file.name)
                 try:
-                    from vnetmap_parser import VNetMapParser, vnetmap_matches_cluster
+                    from vnetmap_parser import vnetmap_matches_cluster
+                    from workflows.topology_source import parse_topology_output
 
-                    parser = VNetMapParser(str(vnetmap_file))
-                    vnetmap_result = parser.parse()
+                    vnetmap_result = parse_topology_output(vnetmap_file, found_source)
                     if vnetmap_result.get("available") and vnetmap_result.get("topology"):
                         matches, reason = vnetmap_matches_cluster(vnetmap_result, raw_data)
                         if not matches:
@@ -2950,7 +2990,9 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                 except Exception as vn_exc:
                     job_logger.warning("Failed to parse vnetmap output (%s) — falling back to SSH", vn_exc)
 
-            if not use_vnetmap:
+            if not use_vnetmap and port_map_source == SOURCE_LLDP:
+                job_logger.warning("No usable LLDP port map; switch SSH collection skipped (port map source: LLDP)")
+            elif not use_vnetmap:
                 job_logger.info("Collecting port mapping data via SSH...")
                 port_data = _collect_port_mapping_web(params, raw_data, api_handler)
                 if port_data:
@@ -3193,6 +3235,88 @@ def _resolve_early_cluster_paths(
     cp = cluster_paths(get_data_dir(), key)
     cp.ensure_all()
     return cp, key
+
+
+def _find_latest_topology_output(
+    cluster_ip: str,
+    cluster_key: Optional[str] = None,
+    requested: Optional[str] = None,
+    produced: Optional[str] = None,
+) -> Optional[Tuple[Path, str]]:
+    """Find the newest vnetmap or vnetmap_lldp output for a cluster (NET-7).
+
+    Searches the same folder as :func:`_find_latest_vnetmap_output` (per-cluster only when
+    ``cluster_key`` is given) and applies
+    :func:`workflows.topology_source.find_latest_topology_output` source rules.
+
+    Returns:
+        ``(path, source)`` with source ``"vnetmap"`` or ``"lldp"``, or ``None``.
+    """
+    from workflows.topology_source import find_latest_topology_output
+
+    data_dir = get_data_dir()
+    if cluster_key:
+        from utils.cluster_paths import cluster_paths
+
+        scripts_dir = cluster_paths(data_dir, cluster_key).scripts
+    else:
+        scripts_dir = data_dir / "output" / "scripts"
+
+    found = find_latest_topology_output(Path(scripts_dir), cluster_ip, requested=requested, produced=produced)
+    if found is None:
+        logger.info("No port map output found for cluster %s (cluster_key=%s)", cluster_ip, cluster_key or "-")
+        return None
+    return Path(found[0]), str(found[1])
+
+
+def _run_lldp_workflow_for_job(app: Any, params: Dict[str, Any], seg_cp: Optional[Any], job_logger: Any) -> bool:
+    """Run the read-only ``vnetmap_lldp`` workflow for a Reporter job (node credentials only).
+
+    Returns:
+        True when every step succeeded and the output was saved.
+    """
+    import logging as _logging
+
+    from workflows.vnetmap_lldp_workflow import VnetmapLLDPWorkflow
+
+    try:
+        wf = VnetmapLLDPWorkflow()
+        wf.set_output_callback(
+            lambda level, msg, details=None: job_logger.log(getattr(_logging, level.upper(), _logging.INFO), msg)
+        )
+        if seg_cp is not None:
+            wf.set_output_dir(seg_cp.scripts)
+        creds: Dict[str, Any] = {
+            "cluster_ip": params["cluster_ip"],
+            "node_user": params.get("node_user", "vastdata"),
+            "node_password": params.get("node_password", ""),
+        }
+        if params.get("ssh_host"):
+            creds["ssh_host"] = params["ssh_host"]
+            creds["ssh_port"] = params.get("ssh_port", 22)
+        wf.set_credentials(creds)
+        ok, prereq_msg = wf.validate_prerequisites()
+        if not ok:
+            job_logger.warning("vnetmap_lldp prerequisites not met (%s) — skipping", prereq_msg)
+            return False
+        job_logger.info("Starting vnetmap_lldp workflow (%d steps, read-only)...", len(wf.get_steps()))
+        for step in wf.get_steps():
+            _check_cancel(app)
+            step_result = wf.run_step(step["id"])
+            if not step_result.get("success"):
+                job_logger.warning(
+                    "vnetmap_lldp step %d failed: %s — continuing without a fresh LLDP port map",
+                    step["id"],
+                    step_result.get("message"),
+                )
+                return False
+        job_logger.info("vnetmap_lldp workflow completed — fresh LLDP port map available")
+        return True
+    except _JobCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the report continues without it
+        job_logger.warning("vnetmap_lldp workflow failed (%s) — continuing with existing data", exc)
+        return False
 
 
 def _find_latest_vnetmap_output(cluster_ip: str, cluster_key: Optional[str] = None) -> Optional[Path]:

@@ -6,7 +6,9 @@ login) or ``lldp`` (vnetmap_lldp from the nodes). Callers ask :func:`select_topo
 once before vnetmap runs and, when vnetmap ran, once more with its step result.
 """
 
-from typing import Any, Dict, Optional
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 from utils.logger import get_logger
 
@@ -16,6 +18,11 @@ SOURCE_AUTO = "auto"
 SOURCE_VNETMAP = "vnetmap"
 SOURCE_LLDP = "lldp"
 VALID_SOURCES = (SOURCE_AUTO, SOURCE_VNETMAP, SOURCE_LLDP)
+
+# Raw output written by each workflow's save step, keyed by source.
+OUTPUT_PREFIXES = {SOURCE_VNETMAP: "vnetmap_output_", SOURCE_LLDP: "vnetmap_lldp_output_"}
+
+_FILENAME_TS_RE = re.compile(r"_(\d{8}_\d{6})\.txt$")
 
 
 def normalize_topology_source(requested: Optional[str]) -> str:
@@ -86,3 +93,74 @@ def select_topology_source(
     if source == SOURCE_AUTO and vnetmap_outcome.get("switch_auth_failed_all") is True:
         return SOURCE_LLDP
     return None
+
+
+def _output_sort_key(path: Path) -> Tuple[str, float]:
+    match = _FILENAME_TS_RE.search(path.name)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (match.group(1) if match else "", mtime)
+
+
+def find_latest_topology_output(
+    scripts_dir: Path,
+    cluster_ip: str,
+    requested: Optional[str] = SOURCE_AUTO,
+    produced: Optional[str] = None,
+) -> Optional[Tuple[Path, str]]:
+    """Return the newest port-map output file for ``cluster_ip`` and its source.
+
+    An explicit ``vnetmap`` or ``lldp`` request only considers that tool's files. ``auto``
+    considers both: the newest file from ``produced`` (the source this run wrote) when one
+    exists, else the newest of either. Files are ordered by the ``_YYYYMMDD_HHMMSS``
+    filename timestamp, then mtime.
+
+    Args:
+        scripts_dir: Folder holding ``vnetmap_output_*`` / ``vnetmap_lldp_output_*`` files.
+        cluster_ip: Cluster IP embedded in the filenames.
+        requested: Operator-selected source (``auto`` when empty).
+        produced: Source whose workflow completed in this run, if any.
+
+    Returns:
+        ``(path, source)`` with source ``"vnetmap"`` or ``"lldp"``, or ``None``.
+    """
+    if not cluster_ip or not scripts_dir.is_dir():
+        return None
+
+    source = normalize_topology_source(requested)
+    sources = [source] if source in OUTPUT_PREFIXES else list(OUTPUT_PREFIXES)
+    files: Dict[str, List[Path]] = {
+        src: sorted(scripts_dir.glob(f"{OUTPUT_PREFIXES[src]}{cluster_ip}_*.txt"), key=_output_sort_key)
+        for src in sources
+    }
+
+    if produced in files and files[produced]:
+        return files[produced][-1], str(produced)
+
+    newest: Optional[Tuple[Path, str]] = None
+    for src, paths in files.items():
+        if paths and (newest is None or _output_sort_key(paths[-1]) > _output_sort_key(newest[0])):
+            newest = (paths[-1], src)
+    return newest
+
+
+def parse_topology_output(path: Path, source: str) -> Dict[str, Any]:
+    """Parse a port-map output file with the parser for its source.
+
+    Args:
+        path: ``vnetmap_output_*`` or ``vnetmap_lldp_output_*`` file.
+        source: ``"vnetmap"`` or ``"lldp"``.
+
+    Returns:
+        The parser's result; LLDP results carry ``source: "lldp"``.
+    """
+    if source == SOURCE_LLDP:
+        from vnetmap_lldp_parser import VNetMapLLDPParser
+
+        return dict(VNetMapLLDPParser(str(path)).parse())
+
+    from vnetmap_parser import VNetMapParser
+
+    return dict(VNetMapParser(str(path)).parse())

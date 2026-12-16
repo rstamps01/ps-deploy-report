@@ -23,6 +23,14 @@ import requests as _requests_lib
 
 from tool_manager import TOOL_FRESHNESS_WARN_DAYS
 from utils.logger import get_logger, is_access_log_record
+from workflows.topology_source import (
+    SOURCE_LLDP,
+    SOURCE_VNETMAP,
+    find_latest_topology_output,
+    normalize_topology_source,
+    parse_topology_output,
+    select_topology_source,
+)
 from utils.switch_password_candidates import (
     BUILTIN_AUTOFILL_SWITCH_PASSWORDS as _SHARED_BUILTIN_AUTOFILL_SWITCH_PASSWORDS,
     resolve_switch_password_candidates as _shared_resolve_switch_password_candidates,
@@ -30,8 +38,8 @@ from utils.switch_password_candidates import (
 
 logger = get_logger(__name__)
 
-DOWNLOAD_DEPENDENT_OPS = frozenset({"vnetmap", "support_tool", "vperfsanity"})
-SSH_NODE_OPS = frozenset({"vnetmap", "support_tool", "vperfsanity", "log_bundle", "network_config"})
+DOWNLOAD_DEPENDENT_OPS = frozenset({"vnetmap", "vnetmap_lldp", "support_tool", "vperfsanity"})
+SSH_NODE_OPS = frozenset({"vnetmap", "vnetmap_lldp", "support_tool", "vperfsanity", "log_bundle", "network_config"})
 # Operations that authenticate against the cluster switches.  ``vnetmap`` is
 # included because its Step 4 invokes ``vnetmap.py`` with switch credentials
 # and, on mixed-default clusters, relies on the per-switch password map that
@@ -226,6 +234,8 @@ class OneShotRunner:
         self._cluster_key: Optional[str] = None
         self._cluster_paths: Optional[Any] = None
         self._resolved_cluster_version: Optional[str] = None
+        # NET-7: "vnetmap" or "lldp" once that port-map workflow succeeds in this run.
+        self._produced_port_map_source: Optional[str] = None
 
     _SUPPORT_CREDS = {"username": "support", "password": "654321"}
     _ADMIN_CREDS = {"username": "admin", "password": "123456"}
@@ -289,6 +299,27 @@ class OneShotRunner:
             "username": self._credentials.get("username", ""),
             "password": self._credentials.get("password", ""),
         }
+
+    def _has_switch_creds(self) -> bool:
+        return bool(self._credentials.get("switch_password") or self._switch_password_candidates)
+
+    def _port_map_source(self) -> str:
+        """Operator-selected port-map source for the vnetmap operation (NET-7)."""
+        return str(normalize_topology_source(self._credentials.get("vnetmap_source")))
+
+    def _effective_ops(self) -> set:
+        """Selected ops, with vnetmap replaced by vnetmap_lldp when the source picks LLDP up front.
+
+        Switch credentials are then not needed for vnetmap.
+        """
+        ops = set(self._selected_ops)
+        if (
+            "vnetmap" in ops
+            and select_topology_source(self._port_map_source(), self._has_switch_creds()) == SOURCE_LLDP
+        ):
+            ops.discard("vnetmap")
+            ops.add("vnetmap_lldp")
+        return ops
 
     def _get_workflow_credentials(self, op_id: str) -> Dict[str, Any]:
         """Build the credential dict handed to a workflow's set_credentials().
@@ -462,9 +493,10 @@ class OneShotRunner:
             checks.append(self._validate_cluster_api())
 
             health_needs_ssh = self._include_health and self._include_report
-            needs_node_ssh = bool(set(self._selected_ops) & SSH_NODE_OPS) or health_needs_ssh
-            needs_switch_ssh = bool(set(self._selected_ops) & SSH_SWITCH_OPS) or health_needs_ssh
-            needs_internet = bool(set(self._selected_ops) & DOWNLOAD_DEPENDENT_OPS)
+            effective_ops = self._effective_ops()
+            needs_node_ssh = bool(effective_ops & SSH_NODE_OPS) or health_needs_ssh
+            needs_switch_ssh = bool(effective_ops & SSH_SWITCH_OPS) or health_needs_ssh
+            needs_internet = bool(effective_ops & DOWNLOAD_DEPENDENT_OPS)
 
             if needs_node_ssh:
                 self._check_cancel()
@@ -523,8 +555,9 @@ class OneShotRunner:
                     "Credentials", "fail", "API username/password or API token required.", "credentials"
                 )
 
-        needs_node = bool(set(self._selected_ops) & SSH_NODE_OPS)
-        needs_switch = bool(set(self._selected_ops) & SSH_SWITCH_OPS)
+        effective_ops = self._effective_ops()
+        needs_node = bool(effective_ops & SSH_NODE_OPS)
+        needs_switch = bool(effective_ops & SSH_SWITCH_OPS)
         if needs_node and not self._credentials.get("node_password"):
             return ValidationCheck(
                 "Credentials", "fail", "Node SSH password required for selected operations.", "credentials"
@@ -1238,7 +1271,7 @@ class OneShotRunner:
             # via ``seed_switch_credentials`` or a prior
             # ``_validate_switch_ssh`` call.
             if (
-                bool(set(self._selected_ops) & SSH_SWITCH_OPS)
+                bool(self._effective_ops() & SSH_SWITCH_OPS)
                 and not self._switch_password_by_ip
                 and self._credentials.get("cluster_ip")
                 and self._credentials.get("switch_password")
@@ -1491,6 +1524,7 @@ class OneShotRunner:
     # avoids pulling the bundler into this phase purely for naming.
     _OP_CATEGORY_MAP = {
         "vnetmap": "vnetmap",
+        "vnetmap_lldp": "vnetmap",
         "support_tool": "support_tools",
         "vperfsanity": "vperfsanity",
         "log_bundle": "log_bundle",
@@ -1593,96 +1627,134 @@ class OneShotRunner:
         self._emit("info", f"PHASE: OPERATIONS ({len(self._selected_ops)} selected)")
         self._emit("info", "=" * 65)
 
-        from workflows import WorkflowRegistry
-
+        lldp_selected = "vnetmap_lldp" in self._selected_ops
         for idx, op_id in enumerate(self._selected_ops, start=1):
             self._check_cancel()
 
-            with self._lock:
-                self._state.operation_index = idx
-                self._state.current_operation = op_id
+            # NET-7: the port-map source decides whether the vnetmap operation logs into
+            # the switches or maps ports from LLDP on the nodes.
+            run_id = op_id
+            if op_id == "vnetmap" and "vnetmap_lldp" in self._effective_ops():
+                if lldp_selected:
+                    self._emit("info", "Port map source is LLDP and vnetmap_lldp is selected; skipping vnetmap.")
+                    continue
+                self._emit("info", "Port map source: LLDP from the nodes (vnetmap_lldp.py); switch login not used.")
+                run_id = "vnetmap_lldp"
 
-            category = self._OP_CATEGORY_MAP.get(op_id, op_id)
+            step_results = self._run_operation(idx, run_id)
 
-            wf_instance = WorkflowRegistry.get(op_id)
-            if not wf_instance:
-                self._emit("warn", f"Workflow '{op_id}' not found in registry, skipping.")
-                with self._lock:
-                    self._state.operation_results[category] = "skipped"
+            if run_id != "vnetmap" or lldp_selected:
                 continue
-
-            self._emit("info", "")
-            self._emit(
-                "info", f"--- Operation {idx}/{len(self._selected_ops)}: {getattr(wf_instance, 'name', op_id)} ---"
+            follow_up = select_topology_source(
+                self._port_map_source(), self._has_switch_creds(), step_results.get(4, {})
             )
-
-            if hasattr(wf_instance, "set_output_callback"):
-                wf_instance.set_output_callback(self._output_callback or (lambda *a: None))
-            # QP-2: redirect this workflow's local script output into the
-            # per-cluster scripts dir so its artifacts are segmented and the
-            # bundler/report can find them under clusters/<key>/output/scripts.
-            if self._cluster_paths is not None and hasattr(wf_instance, "set_output_dir"):
-                wf_instance.set_output_dir(self._cluster_paths.scripts)
-            if hasattr(wf_instance, "set_credentials"):
-                wf_instance.set_credentials(self._get_workflow_credentials(op_id))
-
-            op_success = True
-            op_skipped = False
-            op_detail = ""
-            steps = wf_instance.get_steps()
-            attempted: set = set()
-            reached_step = 0
-            try:
-                for step in steps:
-                    self._check_cancel()
-                    step_id = step.get("id", 0)
-                    step_name = step.get("name", f"Step {step_id}")
-                    self._emit("info", f"  Step {step_id}: {step_name}")
-                    attempted.add(step_id)
-                    reached_step = max(reached_step, step_id)
-
-                    start = time.time()
-                    try:
-                        result = wf_instance.run_step(step_id)
-                        elapsed = int((time.time() - start) * 1000)
-                        success = result.get("success", False)
-                        msg = result.get("message", "")
-                        if success:
-                            self._emit("success", f"  [DONE] {msg} ({elapsed}ms)")
-                        elif result.get("skipped"):
-                            self._emit("warn", f"  [SKIPPED] {msg} ({elapsed}ms)")
-                            op_skipped = True
-                            op_detail = f"Step {step_id} ({step_name}): {msg}"
-                            break
-                        else:
-                            self._emit("error", f"  [ERROR] {msg} ({elapsed}ms)")
-                            self._emit(
-                                "warn", f"  Workflow '{op_id}' step {step_id} failed; continuing to next operation."
+            if follow_up == SOURCE_LLDP:
+                self._emit(
+                    "warn",
+                    "Switch login failed on every switch; mapping ports from LLDP on the nodes (vnetmap_lldp.py).",
+                )
+                self._run_operation(idx, "vnetmap_lldp")
+                with self._lock:
+                    if self._state.operation_results.get("vnetmap") == "success":
+                        for cat in self._categories_for("vnetmap"):
+                            self._state.operation_details[cat] = (
+                                "vnetmap switch login failed on every switch; port map from LLDP on the nodes"
                             )
-                            op_success = False
-                            op_detail = f"Step {step_id} ({step_name}): {msg}"
-                            break
-                    except Exception as step_exc:
-                        elapsed = int((time.time() - start) * 1000)
-                        self._emit("error", f"  [EXCEPTION] {step_exc} ({elapsed}ms)")
-                        self._emit("warn", f"  Workflow '{op_id}' aborted; continuing to next operation.")
-                        op_success = False
-                        op_detail = f"Step {step_id} ({step_name}): {step_exc}"
-                        break
-            except _OneShotCancelled:
-                self._run_cleanup_steps(wf_instance, op_id, attempted, reached_step, reason="cancel")
-                raise
 
-            if not op_success:
-                self._run_cleanup_steps(wf_instance, op_id, attempted, reached_step, reason="failure")
+    def _run_operation(self, idx: int, op_id: str) -> Dict[int, Dict[str, Any]]:
+        """Run every step of one workflow and record its outcome under its bundle categories.
 
-            status = "skipped" if op_skipped else ("success" if op_success else "failed")
+        Returns:
+            Step results by step id (empty when the workflow is not registered).
+        """
+        from workflows import WorkflowRegistry
+
+        with self._lock:
+            self._state.operation_index = idx
+            self._state.current_operation = op_id
+
+        category = self._OP_CATEGORY_MAP.get(op_id, op_id)
+        step_results: Dict[int, Dict[str, Any]] = {}
+
+        wf_instance = WorkflowRegistry.get(op_id)
+        if not wf_instance:
+            self._emit("warn", f"Workflow '{op_id}' not found in registry, skipping.")
             with self._lock:
-                for cat in self._categories_for(category):
-                    self._state.operation_results[cat] = status
-                    if op_detail:
-                        self._state.operation_details[cat] = op_detail
-            self._emit("info", f"--- {getattr(wf_instance, 'name', op_id)} complete ---")
+                self._state.operation_results[category] = "skipped"
+            return step_results
+
+        self._emit("info", "")
+        self._emit("info", f"--- Operation {idx}/{len(self._selected_ops)}: {getattr(wf_instance, 'name', op_id)} ---")
+
+        if hasattr(wf_instance, "set_output_callback"):
+            wf_instance.set_output_callback(self._output_callback or (lambda *a: None))
+        # QP-2: redirect this workflow's local script output into the
+        # per-cluster scripts dir so its artifacts are segmented and the
+        # bundler/report can find them under clusters/<key>/output/scripts.
+        if self._cluster_paths is not None and hasattr(wf_instance, "set_output_dir"):
+            wf_instance.set_output_dir(self._cluster_paths.scripts)
+        if hasattr(wf_instance, "set_credentials"):
+            wf_instance.set_credentials(self._get_workflow_credentials(op_id))
+
+        op_success = True
+        op_skipped = False
+        op_detail = ""
+        steps = wf_instance.get_steps()
+        attempted: set = set()
+        reached_step = 0
+        try:
+            for step in steps:
+                self._check_cancel()
+                step_id = step.get("id", 0)
+                step_name = step.get("name", f"Step {step_id}")
+                self._emit("info", f"  Step {step_id}: {step_name}")
+                attempted.add(step_id)
+                reached_step = max(reached_step, step_id)
+
+                start = time.time()
+                try:
+                    result = wf_instance.run_step(step_id)
+                    step_results[step_id] = result
+                    elapsed = int((time.time() - start) * 1000)
+                    success = result.get("success", False)
+                    msg = result.get("message", "")
+                    if success:
+                        self._emit("success", f"  [DONE] {msg} ({elapsed}ms)")
+                    elif result.get("skipped"):
+                        self._emit("warn", f"  [SKIPPED] {msg} ({elapsed}ms)")
+                        op_skipped = True
+                        op_detail = f"Step {step_id} ({step_name}): {msg}"
+                        break
+                    else:
+                        self._emit("error", f"  [ERROR] {msg} ({elapsed}ms)")
+                        self._emit("warn", f"  Workflow '{op_id}' step {step_id} failed; continuing to next operation.")
+                        op_success = False
+                        op_detail = f"Step {step_id} ({step_name}): {msg}"
+                        break
+                except Exception as step_exc:
+                    elapsed = int((time.time() - start) * 1000)
+                    self._emit("error", f"  [EXCEPTION] {step_exc} ({elapsed}ms)")
+                    self._emit("warn", f"  Workflow '{op_id}' aborted; continuing to next operation.")
+                    op_success = False
+                    op_detail = f"Step {step_id} ({step_name}): {step_exc}"
+                    break
+        except _OneShotCancelled:
+            self._run_cleanup_steps(wf_instance, op_id, attempted, reached_step, reason="cancel")
+            raise
+
+        if not op_success:
+            self._run_cleanup_steps(wf_instance, op_id, attempted, reached_step, reason="failure")
+
+        status = "skipped" if op_skipped else ("success" if op_success else "failed")
+        with self._lock:
+            for cat in self._categories_for(category):
+                self._state.operation_results[cat] = status
+                if op_detail:
+                    self._state.operation_details[cat] = op_detail
+        if status == "success" and op_id in ("vnetmap", "vnetmap_lldp"):
+            self._produced_port_map_source = SOURCE_LLDP if op_id == "vnetmap_lldp" else SOURCE_VNETMAP
+        self._emit("info", f"--- {getattr(wf_instance, 'name', op_id)} complete ---")
+        return step_results
 
     @staticmethod
     def _categories_for(category: str) -> List[str]:
@@ -1880,16 +1952,18 @@ class OneShotRunner:
             # populate the Port Mapping section identically.
             use_vnetmap = False
             self._check_cancel()
-            vnetmap_file = self._find_latest_vnetmap_output(
+            found = self._find_latest_topology_output(
                 self._credentials.get("cluster_ip", ""), cluster_key=self._cluster_key
             )
-            if vnetmap_file:
+            if found:
+                vnetmap_file, found_source = found
                 try:
-                    from vnetmap_parser import VNetMapParser, vnetmap_matches_cluster
+                    from vnetmap_parser import vnetmap_matches_cluster
 
-                    self._emit("info", f"Found vnetmap output: {vnetmap_file.name} — using as port mapping source")
-                    parser = VNetMapParser(str(vnetmap_file))
-                    vnetmap_result = parser.parse()
+                    self._emit(
+                        "info", f"Found {found_source} output: {vnetmap_file.name} — using as port mapping source"
+                    )
+                    vnetmap_result = parse_topology_output(vnetmap_file, found_source)
                     if vnetmap_result.get("available") and vnetmap_result.get("topology"):
                         matches, reason = vnetmap_matches_cluster(vnetmap_result, raw_data)
                         if not matches:
@@ -1913,7 +1987,9 @@ class OneShotRunner:
                 except Exception as vn_exc:  # noqa: BLE001 - non-fatal
                     self._emit("warn", f"Vnetmap parse failed ({vn_exc}) — falling back to SSH port mapping.")
 
-            if not use_vnetmap and node_pw and switch_pw:
+            if not use_vnetmap and self._port_map_source() == SOURCE_LLDP:
+                self._emit("warn", "No usable LLDP port map; switch SSH collection skipped (port map source: LLDP).")
+            elif not use_vnetmap and node_pw and switch_pw:
                 self._emit("info", "Collecting port mapping data via SSH...")
                 try:
                     from external_port_mapper import ExternalPortMapper
@@ -2279,6 +2355,37 @@ class OneShotRunner:
             self._emit("info", "Operation log saved to disk.")
         except Exception as log_exc:
             self._emit("warn", f"Failed to save operation log: {log_exc}")
+
+    def _find_latest_topology_output(
+        self, cluster_ip: str, cluster_key: Optional[str] = None
+    ) -> Optional[Tuple[Path, str]]:
+        """Return the newest vnetmap or vnetmap_lldp output for ``cluster_ip`` and its source (NET-7).
+
+        Same folder rules as :meth:`_find_latest_vnetmap_output`. The source this run produced
+        wins; otherwise the operator's port-map source decides which files count.
+        """
+        if not cluster_ip:
+            return None
+        try:
+            from utils import get_data_dir
+
+            data_dir = get_data_dir()
+            if cluster_key:
+                from utils.cluster_paths import cluster_paths
+
+                scripts_dir = cluster_paths(data_dir, cluster_key).scripts
+            else:
+                scripts_dir = data_dir / "output" / "scripts"
+            found = find_latest_topology_output(
+                Path(scripts_dir),
+                cluster_ip,
+                requested=self._produced_port_map_source or self._port_map_source(),
+                produced=self._produced_port_map_source,
+            )
+            return (Path(found[0]), str(found[1])) if found else None
+        except Exception as exc:  # noqa: BLE001 - purely advisory lookup
+            logger.warning("port map output lookup failed: %s", exc)
+            return None
 
     def _find_latest_vnetmap_output(self, cluster_ip: str, cluster_key: Optional[str] = None) -> Optional[Path]:
         """Return the most recent vnetmap output file for ``cluster_ip``.

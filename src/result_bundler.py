@@ -14,7 +14,7 @@ import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from utils.cluster_paths import cluster_paths, iter_cluster_roots, read_cluster_marker
 from utils.logger import get_logger, redact_log_entries
@@ -260,14 +260,16 @@ class ResultBundler:
         match_fn,
         *,
         since: Optional[datetime] = None,
+        sort_key: Optional[Callable[[Path], Any]] = None,
     ) -> Optional[Path]:
         """Return the most recent file that passes *match_fn*, or None.
 
         When *since* is given, files whose ``mtime`` is strictly older than
         *since* are skipped so the bundler does not silently pick up results
-        produced by an earlier run.
+        produced by an earlier run. Candidates are ranked by path unless
+        *sort_key* is given (needed when they mix filename prefixes).
         """
-        for f in sorted(candidates, reverse=True):
+        for f in sorted(candidates, key=sort_key, reverse=True):
             if since is not None:
                 try:
                     if datetime.fromtimestamp(f.stat().st_mtime) < since:
@@ -284,13 +286,14 @@ class ResultBundler:
         cluster_ip: Optional[str],
         match_fn,
         since: datetime,
+        sort_key: Optional[Callable[[Path], Any]] = None,
     ) -> Optional[Path]:
         """Return the newest pre-*since* file matching *match_fn*, or None.
 
         Used purely to annotate the bundle so a reader can see that older
         data exists on disk but was intentionally excluded.
         """
-        for f in sorted(candidates, reverse=True):
+        for f in sorted(candidates, key=sort_key, reverse=True):
             try:
                 if datetime.fromtimestamp(f.stat().st_mtime) >= since:
                     continue
@@ -396,14 +399,14 @@ class ResultBundler:
         collected: Dict[str, Path] = {}
         stale: Dict[str, Path] = {}
 
-        def _record(category: str, candidates: List[Path], match_fn) -> None:
-            hit = self._pick_latest(candidates, match_ip, match_fn, since=since)
+        def _record(category: str, candidates: List[Path], match_fn, sort_key=None) -> None:
+            hit = self._pick_latest(candidates, match_ip, match_fn, since=since, sort_key=sort_key)
             if hit:
                 collected[category] = hit
                 self.emit("success", f"Found {category}: {hit.name}")
                 return
             if since is not None:
-                stale_hit = self._pick_stale(candidates, match_ip, match_fn, since)
+                stale_hit = self._pick_stale(candidates, match_ip, match_fn, since, sort_key=sort_key)
                 if stale_hit:
                     stale[category] = stale_hit
                     self.emit(
@@ -460,15 +463,23 @@ class ResultBundler:
 
         if scripts_dir.exists():
             # -- vnetmap results --
+            # NET-7: vnetmap_lldp (LLDP from nodes) files share these categories; the
+            # newest of either tool (by filename timestamp) is bundled.
+            def by_timestamp(f: Path) -> Tuple[str, str]:
+                return (self._extract_timestamp(f.name) or "", f.name)
+
             _record(
                 "vnetmap",
-                list(scripts_dir.glob("vnetmap_results_*.json")),
+                list(scripts_dir.glob("vnetmap_results_*.json"))
+                + list(scripts_dir.glob("vnetmap_lldp_results_*.json")),
                 lambda f, ip: self._json_has_cluster_ip(f, ip) or self._filename_has_ip(f, ip),
+                sort_key=by_timestamp,
             )
             _record(
                 "vnetmap_output",
-                list(scripts_dir.glob("vnetmap_output_*.txt")),
+                list(scripts_dir.glob("vnetmap_output_*.txt")) + list(scripts_dir.glob("vnetmap_lldp_output_*.txt")),
                 self._filename_has_ip,
+                sort_key=by_timestamp,
             )
 
             # -- vperfsanity results --
