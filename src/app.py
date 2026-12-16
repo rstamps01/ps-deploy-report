@@ -2737,11 +2737,25 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
         has_health_switch_preprobe = bool(
             has_health and params.get("enable_port_mapping", False) and params.get("switch_password", "")
         )
+        # NET-7: the operator picks vnetmap (switch login), LLDP from the nodes, or Auto,
+        # which falls back to LLDP only when the login fails on every switch. Decided
+        # before the pre-probe so an LLDP run never probes switches for vnetmap.
+        from workflows.topology_source import (
+            SOURCE_LLDP,
+            SOURCE_VNETMAP,
+            normalize_topology_source,
+            select_topology_source,
+        )
+
+        port_map_source = normalize_topology_source(params.get("vnetmap_source"))
+        has_switch_creds = bool(params.get("switch_password"))
+        next_port_map_source = select_topology_source(port_map_source, has_switch_creds) if has_vnetmap else None
+
         switch_password_by_ip: Dict[str, str] = _preprobe_switch_passwords_for_job(
             api_handler=api_handler,
             params=params,
             switch_password_candidates=switch_password_candidates,
-            has_vnetmap=has_vnetmap,
+            has_vnetmap=bool(has_vnetmap and next_port_map_source == SOURCE_VNETMAP),
             has_health_switch=has_health_switch_preprobe,
             logger=job_logger,
         )
@@ -2751,19 +2765,7 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                 len(switch_password_by_ip),
             )
 
-        # Optional: run the port-map workflow before data collection. NET-7: the
-        # operator picks vnetmap (switch login), LLDP from the nodes, or Auto, which
-        # falls back to LLDP only when the login fails on every switch.
-        from workflows.topology_source import (
-            SOURCE_LLDP,
-            SOURCE_VNETMAP,
-            normalize_topology_source,
-            select_topology_source,
-        )
-
-        port_map_source = normalize_topology_source(params.get("vnetmap_source"))
-        has_switch_creds = bool(params.get("switch_password") or switch_password_candidates)
-        next_port_map_source = select_topology_source(port_map_source, has_switch_creds) if has_vnetmap else None
+        # Optional: run the port-map workflow before data collection.
         vnetmap_outcome: Optional[Dict[str, Any]] = None
         produced_port_map_source: Optional[str] = None
         if has_vnetmap and next_port_map_source == SOURCE_VNETMAP:

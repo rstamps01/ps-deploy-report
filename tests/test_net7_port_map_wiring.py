@@ -102,11 +102,15 @@ class _FakeVnetmapWorkflow:
         return {"success": True, "message": "ok", "switch_auth_failed_all": False}
 
 
+_PREPROBE_CALLS: List[Dict[str, Any]] = []
+
+
 def _run_job(source: str, switch_password: str) -> Dict[str, Any]:
     """Drive ``_run_report_job`` through the port-map phase; bail at data collection."""
     from app import _run_report_job, create_flask_app
 
     _FakeVnetmapWorkflow.instances = []
+    _PREPROBE_CALLS.clear()
     handler = MagicMock()
     handler.authenticate.return_value = True
     handler.get_all_data.return_value = {}
@@ -131,8 +135,13 @@ def _run_job(source: str, switch_password: str) -> Dict[str, Any]:
         "enable_port_mapping": False,
         "output_dir": tempfile.mkdtemp(prefix="net7_job_"),
     }
+
+    def _fake_preprobe(**kwargs):
+        _PREPROBE_CALLS.append(kwargs)
+        return {}
+
     with patch("api_handler.create_vast_api_handler", return_value=handler), patch(
-        "app._preprobe_switch_passwords_for_job", return_value={}
+        "app._preprobe_switch_passwords_for_job", side_effect=_fake_preprobe
     ), patch("app._resolve_early_cluster_paths", return_value=(None, None)), patch(
         "workflows.vnetmap_workflow.VnetmapWorkflow", _FakeVnetmapWorkflow
     ), patch(
@@ -163,6 +172,18 @@ class TestReporterJobSourceSelection:
 
     def test_explicit_lldp_skips_switch_login(self):
         assert _run_job("lldp", "pw") == {"vnetmap_runs": 0, "lldp_runs": 1}
+
+    def test_lldp_source_does_not_preprobe_switches_for_vnetmap(self):
+        _run_job("lldp", "pw")
+        assert [c["has_vnetmap"] for c in _PREPROBE_CALLS] == [False]
+
+    def test_vnetmap_source_still_preprobes(self):
+        _run_job("auto", "pw")
+        assert [c["has_vnetmap"] for c in _PREPROBE_CALLS] == [True]
+
+    def test_autofill_candidates_alone_are_not_switch_creds(self):
+        with patch("utils.switch_password_candidates.resolve_switch_password_candidates", return_value=["default"]):
+            assert _run_job("auto", "") == {"vnetmap_runs": 0, "lldp_runs": 1}
 
 
 class TestRunLLDPWorkflowForJob:
@@ -206,10 +227,10 @@ class TestRunLLDPWorkflowForJob:
 # ---------------------------------------------------------------------------
 
 
-def _runner(ops: List[str], source: str = "auto", switch_password: str = "pw"):
+def _runner(ops: List[str], source: str = "auto", switch_password: str = "pw", candidates: Optional[List[str]] = None):
     from oneshot_runner import OneShotRunner
 
-    with patch("oneshot_runner._shared_resolve_switch_password_candidates", return_value=[]):
+    with patch("oneshot_runner._shared_resolve_switch_password_candidates", return_value=candidates or []):
         return OneShotRunner(
             selected_ops=ops,
             credentials={
@@ -303,6 +324,21 @@ class TestOneShotPortMapSource:
         with patch("workflows.WorkflowRegistry", registry):
             runner._run_operations()
         assert _ops_run(order) == ["vnetmap_lldp"]
+
+    @pytest.mark.parametrize("source", ["vnetmap", "auto"])
+    def test_both_selected_with_switch_login_runs_both(self, source):
+        registry, order = _registry()
+        runner = _runner(["vnetmap", "vnetmap_lldp"], source=source)
+        with patch("workflows.WorkflowRegistry", registry):
+            runner._run_operations()
+        assert _ops_run(order) == ["vnetmap", "vnetmap_lldp"]
+        assert runner._state.operation_results["vnetmap"] == "success"
+
+    def test_autofill_candidates_alone_pick_lldp_and_pass_validation(self):
+        runner = _runner(["vnetmap"], switch_password="", candidates=["default"])
+        runner._credentials["use_default_creds"] = True
+        assert runner._effective_ops() == {"vnetmap_lldp"}
+        assert runner._validate_credentials().status == "pass"
 
     def test_report_phase_discovery_prefers_produced_source(self, tmp_path):
         scripts = tmp_path / "output" / "scripts"

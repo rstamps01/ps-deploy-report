@@ -31,12 +31,14 @@ class TestReporterPage:
     def test_generate_posts_source_and_enables_port_map_without_switch_password(self):
         body = _function_body(REPORTER.read_text(), "runReporterGenerate")
         assert "vnetmap_source: vnetmapSource" in body
-        assert "creds.node_password && (creds.switch_password || vnetmapSource !== 'vnetmap')" in body
+        assert "var vnetmapSource = (sourceEl && runVnetmap) ? sourceEl.value : 'auto';" in body
+        assert "creds.node_password && (creds.switch_password || (runVnetmap && vnetmapSource !== 'vnetmap'))" in body
 
     def test_test_suite_posts_source_and_hides_lldp_checkbox(self):
         source = REPORTER.read_text()
         start = _function_body(source, "startOneShot")
         assert start.count("vnetmap_source: oneShotVnetmapSource") == 2
+        assert "selectedOps.indexOf('vnetmap') !== -1) ? osSourceEl.value : 'auto'" in start
         checklist = _function_body(source, "populateOneShotChecklist")
         assert "if (wf.id === 'vnetmap_lldp') return;" in checklist
         assert 'id="oneShotVnetmapSource"' in checklist
@@ -45,6 +47,10 @@ class TestReporterPage:
         source = ADVANCED_CONFIG.read_text()
         assert 'data-key="advanced_operations.reporter_defaults.vnetmap_source"' in source
         assert 'data-key="advanced_operations.defaults.vnetmap_source"' in source
+
+    def test_advanced_ops_checklist_defaults_lldp_off(self):
+        source = (ROOT / "frontend" / "templates" / "advanced_ops.html").read_text()
+        assert "CFG_DEFAULTS[wf.id] : wf.id !== 'vnetmap_lldp';" in source
 
 
 class TestConfigTemplate:

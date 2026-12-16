@@ -343,7 +343,7 @@ python3 src/main.py --dev-mode
 | **Switch Configuration** | 3 | Extract switch config for backup/replacement; auto-detects Cumulus NVUE/NCLU and Mellanox switch types |
 | **Network Configuration** | 4 | Extract configure_network.py commands via gateway-proxied clush execution |
 
-**Port map source.** Run Vnetmap on the Reporter and the vnetmap operation in the Test Suite offer a source select: **Auto** (default) uses vnetmap.py (switch login) when switch credentials are given and `vnetmap_lldp.py` (LLDP from the nodes) when they are not, or when the login fails on every switch; **vnetmap** always logs into the switches; **LLDP from nodes** never does. An LLDP port map has no inter-switch links, and any switch LLDP reports that is not registered in VMS is listed in the report. Config keys: `advanced_operations.reporter_defaults.vnetmap_source` and `advanced_operations.defaults.vnetmap_source` (`auto`, `vnetmap` or `lldp`).
+**Port map source.** Run Vnetmap on the Reporter and the vnetmap operation in the Test Suite offer a source select: **Auto** (default) uses vnetmap.py (switch login) when a switch password is given and `vnetmap_lldp.py` (LLDP from the nodes) when it is not, or when the login fails on every switch; **vnetmap** always logs into the switches; **LLDP from nodes** builds the port map without switch login (Tier 3 health checks still use switch SSH when a switch password is given). An LLDP port map has no inter-switch links, and any switch LLDP reports that is not registered in VMS is listed in the report. Config keys: `advanced_operations.reporter_defaults.vnetmap_source` and `advanced_operations.defaults.vnetmap_source` (`auto`, `vnetmap` or `lldp`).
 
 ### Features
 

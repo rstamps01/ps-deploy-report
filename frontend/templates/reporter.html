@@ -204,7 +204,7 @@
                             <input type="checkbox" id="rptRunVnetmap" checked>
                             <span class="oneshot-item-name">Run Vnetmap <span class="info-icon" title="Run the VAST vnetmap topology tool before report generation for fresh port mapping and diagram data. Requires node SSH credentials.">&#9432;</span></span>
                         </label>
-                        <select id="rptVnetmapSource" class="vnetmap-source-select" aria-label="Port map source" title="Port map source. Auto: vnetmap (switch login) when switch credentials are given; LLDP from the nodes when they are not, or when the login fails on every switch. LLDP never logs into switches and needs LLDP already running on the nodes.">
+                        <select id="rptVnetmapSource" class="vnetmap-source-select" aria-label="Port map source" title="Port map source. Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, or when the login fails on every switch. LLDP builds the port map without switch login and needs LLDP already running on the nodes.">
                             <option value="auto">Auto</option>
                             <option value="vnetmap">vnetmap (switch login)</option>
                             <option value="lldp">LLDP from nodes</option>
@@ -1265,6 +1265,9 @@ async function applySavedUIState(saved) {
     var vpSub = document.getElementById('vipPoolSubField');
     var vpCb = document.querySelector('.oneshot-op-checkbox[value="vperfsanity"]');
     if (vpSub && vpCb) vpSub.style.display = vpCb.checked ? '' : 'none';
+    var vnSrcSub = document.getElementById('vnetmapSourceSubField');
+    var vnCb = document.querySelector('.oneshot-op-checkbox[value="vnetmap"]');
+    if (vnSrcSub && vnCb) vnSrcSub.style.display = vnCb.checked ? '' : 'none';
     if (saved.connSettingsCollapsed === true) {
         collapseCredentials();
     }
@@ -2648,11 +2651,12 @@ async function runReporterGenerate(creds, includeHealth) {
 
     var doVnetmap = document.getElementById('rptRunVnetmap');
     var sourceEl = document.getElementById('rptVnetmapSource');
-    var vnetmapSource = sourceEl ? sourceEl.value : 'auto';
+    var runVnetmap = !!(doVnetmap && doVnetmap.checked);
+    var vnetmapSource = (sourceEl && runVnetmap) ? sourceEl.value : 'auto';
     var useDefaultsEl = document.getElementById('useDefaultCreds');
     var useDefaults = useDefaultsEl ? useDefaultsEl.checked : false;
     // NET-7: an LLDP port map needs only node credentials.
-    var portMapCreds = creds.node_password && (creds.switch_password || vnetmapSource !== 'vnetmap');
+    var portMapCreds = creds.node_password && (creds.switch_password || (runVnetmap && vnetmapSource !== 'vnetmap'));
     var payload = Object.assign({}, creds, {
         switch_placement: switchPlacement,
         manual_placements: JSON.stringify(manualPlacements),
@@ -2882,7 +2886,7 @@ async function populateOneShotChecklist() {
                 srcSub.id = 'vnetmapSourceSubField';
                 srcSub.style.display = defaultOn ? '' : 'none';
                 srcSub.innerHTML = '<label for="oneShotVnetmapSource">Port map source</label>' +
-                    '<select id="oneShotVnetmapSource" class="vnetmap-source-select" title="Auto: vnetmap (switch login) when switch credentials are given; LLDP from the nodes when they are not, or when the login fails on every switch.">' +
+                    '<select id="oneShotVnetmapSource" class="vnetmap-source-select" title="Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, or when the login fails on every switch.">' +
                     '<option value="auto">Auto</option>' +
                     '<option value="vnetmap">vnetmap (switch login)</option>' +
                     '<option value="lldp">LLDP from nodes</option></select>';
@@ -2950,7 +2954,7 @@ async function startOneShot() {
     try { manualPlacements = JSON.parse(document.getElementById('rptManualPlacements').value || '[]'); } catch(e) {}
     var switchPlacement = document.getElementById('rptSwitchPlacement').value;
     var osSourceEl = document.getElementById('oneShotVnetmapSource');
-    var oneShotVnetmapSource = osSourceEl ? osSourceEl.value : 'auto';
+    var oneShotVnetmapSource = (osSourceEl && selectedOps.indexOf('vnetmap') !== -1) ? osSourceEl.value : 'auto';
     _pendingOneShotPayload = Object.assign({}, creds, {
         selected_ops: selectedOps,
         vnetmap_source: oneShotVnetmapSource,

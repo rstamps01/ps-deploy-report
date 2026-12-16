@@ -301,7 +301,8 @@ class OneShotRunner:
         }
 
     def _has_switch_creds(self) -> bool:
-        return bool(self._credentials.get("switch_password") or self._switch_password_candidates)
+        """A typed (or UI-autofilled) switch password, the credential the vnetmap check requires."""
+        return bool(self._credentials.get("switch_password"))
 
     def _port_map_source(self) -> str:
         """Operator-selected port-map source for the vnetmap operation (NET-7)."""
@@ -1634,7 +1635,7 @@ class OneShotRunner:
             # NET-7: the port-map source decides whether the vnetmap operation logs into
             # the switches or maps ports from LLDP on the nodes.
             run_id = op_id
-            if op_id == "vnetmap" and "vnetmap_lldp" in self._effective_ops():
+            if op_id == "vnetmap" and "vnetmap" not in self._effective_ops():
                 if lldp_selected:
                     self._emit("info", "Port map source is LLDP and vnetmap_lldp is selected; skipping vnetmap.")
                     continue

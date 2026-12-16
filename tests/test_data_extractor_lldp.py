@@ -75,6 +75,16 @@ class TestLLDPSwitchResolution:
         )
         assert rows[0]["switch_ip"] == "10.0.0.1"
 
+    def test_exact_hostname_beats_short_name_variant(self):
+        switches = [
+            {"name": "acme-sw-01.lab", "hostname": "x", "mgmt_ip": "10.0.0.9"},
+            {"name": "leaf-a", "hostname": "acme-sw-01", "mgmt_ip": "10.0.0.1"},
+        ]
+        rows, _ = VastDataExtractor()._resolve_lldp_switch_names(
+            [{"switch_name": "ACME-SW-01", "switch_ip": "ACME-SW-01"}], switches
+        )
+        assert rows[0]["switch_ip"] == "10.0.0.1"
+
     def test_unresolved_becomes_synthetic_switch(self, lldp_result):
         switches = [{"name": "ACME-SW-01", "mgmt_ip": "10.0.0.1"}]
         data = _extract(lldp_result, switches)

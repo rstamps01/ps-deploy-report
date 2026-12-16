@@ -1927,9 +1927,9 @@ class VastDataExtractor:
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Rewrite LLDP rows' ``switch_ip`` from the LLDP system name to the VMS ``mgmt_ip``.
 
-        Names match a VMS switch's ``name`` first, then its ``hostname``, case-insensitive,
-        with or without the domain. A name with no match keeps the name as its key and gets a
-        synthetic switch entry (``registered_in_vms: False``).
+        Names match a VMS switch's full ``name`` or ``hostname`` first (name before hostname),
+        then their domain-stripped forms, case-insensitive. A name with no match keeps the name
+        as its key and gets a synthetic switch entry (``registered_in_vms: False``).
 
         Args:
             topology: ``VNetMapLLDPParser`` rows (``switch_ip`` holds the LLDP name).
@@ -1939,21 +1939,24 @@ class VastDataExtractor:
             ``(rows, unregistered_switches)``: copied rows with ``switch_ip`` resolved, and one
             synthetic switch per unresolved name in first-seen order.
         """
-        mgmt_by_name: Dict[str, str] = {}
+        mgmt_by_full: Dict[str, str] = {}
+        mgmt_by_short: Dict[str, str] = {}
         for field_name in ("name", "hostname"):
             for sw in switches:
                 mgmt_ip = sw.get("mgmt_ip")
-                if not mgmt_ip:
+                variants = self._switch_name_variants(sw.get(field_name))
+                if not mgmt_ip or not variants:
                     continue
-                for variant in self._switch_name_variants(sw.get(field_name)):
-                    mgmt_by_name.setdefault(variant, str(mgmt_ip))
+                mgmt_by_full.setdefault(variants[0], str(mgmt_ip))
+                mgmt_by_short.setdefault(variants[-1], str(mgmt_ip))
 
         rows: List[Dict[str, Any]] = []
         unregistered: Dict[str, Dict[str, Any]] = {}
         for row in topology:
             name = str(row.get("switch_name") or row.get("switch_ip") or "").strip()
+            lldp_variants = self._switch_name_variants(name)
             mgmt_ip = next(
-                (mgmt_by_name[v] for v in self._switch_name_variants(name) if v in mgmt_by_name),
+                (lookup[v] for lookup in (mgmt_by_full, mgmt_by_short) for v in lldp_variants if v in lookup),
                 None,
             )
             resolved = dict(row)

@@ -254,8 +254,8 @@ advanced_operations:
     health_check: true
     run_vnetmap: true
     # Port map source when Run Vnetmap is selected (NET-7):
-    #   auto    - vnetmap (switch login) when switch credentials are given; LLDP from
-    #             the nodes (vnetmap_lldp.py) when they are not, or when the login
+    #   auto    - vnetmap (switch login) when a switch password is given; LLDP from
+    #             the nodes (vnetmap_lldp.py) when it is not, or when the login
     #             fails on every switch
     #   vnetmap - always log into the switches with vnetmap.py
     #   lldp    - read LLDP on the nodes only (needs lldpd/lldpad already running)

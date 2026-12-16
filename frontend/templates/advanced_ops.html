@@ -1215,7 +1215,8 @@ async function populateOneShotChecklist() {
         container.innerHTML = '';
         wfData.workflows.forEach(function(wf) {
             if (!wf.enabled) return;
-            var defaultOn = (CFG_DEFAULTS[wf.id] !== undefined) ? CFG_DEFAULTS[wf.id] : true;
+            // NET-7: vnetmap_lldp is opt-in here; vnetmap's port map source covers LLDP.
+            var defaultOn = (CFG_DEFAULTS[wf.id] !== undefined) ? CFG_DEFAULTS[wf.id] : wf.id !== 'vnetmap_lldp';
             var label = document.createElement('label');
             label.className = 'oneshot-item';
             label.innerHTML = '<input type="checkbox" class="oneshot-op-checkbox" value="' + wf.id + '"' + (defaultOn ? ' checked' : '') + '>' +
