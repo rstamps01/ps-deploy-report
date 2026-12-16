@@ -1048,6 +1048,7 @@ def _register_routes(app: Flask) -> None:
                 "files": {k: str(v) for k, v in collected.items()},
                 "count": len(collected),
                 "cluster_ip": cluster_ip,
+                "cluster_key": bundler.cluster_key,
             }
         )
 
@@ -1077,6 +1078,7 @@ def _register_routes(app: Flask) -> None:
                     "status": "created",
                     "path": str(bundle_path),
                     "name": bundle_path.name,
+                    "cluster_key": bundler.cluster_key,
                     "size": bundler._format_size(bundle_path.stat().st_size),
                 }
             )
@@ -1091,7 +1093,7 @@ def _register_routes(app: Flask) -> None:
           ``cluster_ip`` (required): scopes the lookup to a single cluster.
 
         On a cold server (no completed one-shot this process yet) the
-        registry is rehydrated from ``output/bundles/*.zip`` by reading
+        registry is rehydrated from the bundle zips (flat and per-cluster) by reading
         each zip's ``manifest.json`` and picking the newest zip whose
         ``run_started_at`` is non-null and whose ``metadata.cluster_ip``
         matches — this guarantees we only surface bundles that were
@@ -1120,6 +1122,7 @@ def _register_routes(app: Flask) -> None:
                 "cluster_ip": cluster_ip,
                 "bundle_path": str(bundle_path),
                 "name": bundle_path.name,
+                "cluster_key": _bundle_cluster_key(bundle_path),
                 "size": bundle_path.stat().st_size,
                 "run_started_at": record.get("run_started_at"),
                 "operation_status": record.get("operation_status") or {},
@@ -1128,15 +1131,25 @@ def _register_routes(app: Flask) -> None:
 
     @app.route("/advanced-ops/bundle/download/<path:filename>")
     def advanced_ops_bundle_download(filename: str):
-        """Download a bundle file."""
-        from utils import get_data_dir
+        """Download a bundle file.
 
-        bundle_dir = get_data_dir() / "output" / "bundles"
-        file_path = (bundle_dir / filename).resolve()
-        if not str(file_path).startswith(str(bundle_dir.resolve())):
-            return jsonify({"error": "Invalid path"}), 400
-        if not file_path.exists() or not file_path.is_file():
+        Query params: ``cluster_key`` limits the lookup to that
+        ``clusters/<key>/`` folder (empty: the legacy flat folder only). Without
+        it the legacy flat folder and every cluster folder are searched, and a
+        name found in more than one is refused (409) rather than guessed.
+        """
+        matches: List[Path] = []
+        for bundle_dir in _bundle_dirs(request.args.get("cluster_key")):
+            file_path = (bundle_dir / filename).resolve()
+            if bundle_dir.resolve() not in file_path.parents:
+                return jsonify({"error": "Invalid path"}), 400
+            if file_path.is_file():
+                matches.append(file_path)
+        if not matches:
             return jsonify({"error": "Bundle not found"}), 404
+        if len(matches) > 1:
+            return jsonify({"error": "Bundle name exists for more than one cluster; pass cluster_key"}), 409
+        file_path = matches[0]
         return send_file(
             file_path,
             mimetype="application/zip",
@@ -1437,24 +1450,24 @@ def _register_routes(app: Flask) -> None:
 
     @app.route("/validation-results/api/file/<operation>/<path:filename>")
     def validation_results_file(operation, filename):
-        """Serve or download an operation result file."""
-        from result_scanner import ResultScanner
+        """Serve or download an operation result file.
 
-        scanner = ResultScanner()
-        resolved = scanner.resolve_file_path(operation, filename)
-        if not resolved:
-            return jsonify({"error": "File not found"}), 404
+        Query params: ``cluster_key`` (the entry's folder; empty for the legacy
+        flat tree) limits the lookup to that folder; ``download`` sends it as
+        an attachment. Without ``cluster_key`` a name found in more than one
+        folder is refused (409).
+        """
+        resolved, error = _resolve_result_file(operation, filename)
+        if error:
+            return error
         return send_file(resolved, as_attachment=("download" in request.args))
 
     @app.route("/validation-results/api/file/<operation>/<path:filename>", methods=["DELETE"])
     def validation_results_file_delete(operation, filename):
-        """Delete an operation result file."""
-        from result_scanner import ResultScanner
-
-        scanner = ResultScanner()
-        resolved = scanner.resolve_file_path(operation, filename)
-        if not resolved:
-            return jsonify({"error": "File not found"}), 404
+        """Delete an operation result file (``cluster_key`` as for the GET route)."""
+        resolved, error = _resolve_result_file(operation, filename)
+        if error:
+            return error
         try:
             resolved.unlink()
             return jsonify({"status": "deleted", "filename": filename})
@@ -2268,10 +2281,81 @@ def _last_bundle_freshness_for(
     return since, op_status
 
 
+def _resolve_result_file(operation: str, filename: str) -> Tuple[Optional[Path], Optional[Tuple[Any, int]]]:
+    """Resolve a Results page file from the request's ``cluster_key``.
+
+    Args:
+        operation: Operation key from the route.
+        filename: File name from the route.
+
+    Returns:
+        ``(path, None)`` for exactly one match, otherwise ``(None, error
+        response)``: 404 when nothing matches, 409 when the name exists in more
+        than one folder and no ``cluster_key`` narrowed the lookup.
+    """
+    from result_scanner import ResultScanner
+
+    matches = ResultScanner().find_file_paths(operation, filename, cluster_key=request.args.get("cluster_key"))
+    if not matches:
+        return None, (jsonify({"error": "File not found"}), 404)
+    if len(matches) > 1:
+        return None, (jsonify({"error": "File name exists for more than one cluster; pass cluster_key"}), 409)
+    return matches[0], None
+
+
+def _bundle_dirs(cluster_key: Optional[str]) -> List[Path]:
+    """Return the bundle folders to search.
+
+    Args:
+        cluster_key: ``None`` for the legacy flat ``output/bundles`` plus every
+            cluster folder's bundles; ``""`` for the legacy flat folder only;
+            otherwise only that ``clusters/<key>/output/bundles`` folder,
+            matched by equality against existing folders so an unknown or
+            traversal key yields nothing.
+
+    Returns:
+        Bundle folders, legacy flat first. They may not exist yet.
+    """
+    from utils.cluster_paths import cluster_paths, iter_cluster_roots
+
+    data_dir = get_data_dir()
+    flat = data_dir / "output" / "bundles"
+    if cluster_key == "":
+        return [flat]
+    cluster_dirs = [
+        cluster_paths(data_dir, root.name).bundles
+        for root in iter_cluster_roots(data_dir)
+        if cluster_key is None or root.name == cluster_key
+    ]
+    if cluster_key is not None:
+        return cluster_dirs
+    return [flat] + cluster_dirs
+
+
+def _bundle_cluster_key(bundle_path: Path) -> Optional[str]:
+    """Return the ``clusters/<key>/`` folder a bundle sits in.
+
+    Args:
+        bundle_path: Path of a bundle zip.
+
+    Returns:
+        The folder key, or ``None`` when the bundle is in the legacy flat folder.
+    """
+    from utils.cluster_paths import cluster_paths, iter_cluster_roots
+
+    data_dir = get_data_dir()
+    parent = bundle_path.parent.resolve()
+    for root in iter_cluster_roots(data_dir):
+        if cluster_paths(data_dir, root.name).bundles.resolve() == parent:
+            return str(root.name)
+    return None
+
+
 def _rehydrate_oneshot_last_bundle_if_needed() -> None:
     """Populate ONESHOT_LAST_BUNDLE from disk on first request after restart.
 
-    Scans ``output/bundles/*.zip`` (newest-first) and records the most
+    Scans the bundle zips in ``output/bundles/`` and in every cluster's
+    bundles folder (newest-first) and records the most
     recent zip per cluster whose ``manifest.json`` has a non-null
     ``run_started_at`` — the flag that identifies bundles produced by the
     one-shot path (which applies the freshness filter) as opposed to a
@@ -2283,15 +2367,15 @@ def _rehydrate_oneshot_last_bundle_if_needed() -> None:
 
     if current_app.config.get("ONESHOT_LAST_BUNDLE_REHYDRATED"):
         return
-    bundle_dir = get_data_dir() / "output" / "bundles"
-    if not bundle_dir.exists():
+    bundle_dirs = [d for d in _bundle_dirs(None) if d.exists()]
+    if not bundle_dirs:
         with current_app.config["ONESHOT_LAST_BUNDLE_LOCK"]:
             current_app.config["ONESHOT_LAST_BUNDLE_REHYDRATED"] = True
         return
     by_cluster: Dict[str, Dict[str, Any]] = {}
     try:
         candidates = sorted(
-            bundle_dir.glob("*.zip"),
+            (p for d in bundle_dirs for p in d.glob("*.zip")),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )

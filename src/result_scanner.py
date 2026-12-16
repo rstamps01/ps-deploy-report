@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from utils.cluster_paths import cluster_paths, iter_cluster_roots, read_cluster_marker
 from utils.logger import get_logger
@@ -301,20 +301,37 @@ class ResultScanner:
             scopes = self._build_scopes()
 
         for scope in scopes:
-            self._scan_asbuilt_reports(results["asbuilt_reports"], cluster_ip, scope)
-            self._scan_health_checks(results["health_checks"], cluster_ip, scope)
-            self._scan_network_config(results["network_config"], cluster_ip, scope)
-            self._scan_switch_config(results["switch_config"], cluster_ip, scope)
-            self._scan_vnetmap(results["vnetmap"], cluster_ip, scope)
-            self._scan_vperfsanity(results["vperfsanity"], cluster_ip, scope)
-            self._scan_support_tools(results["support_tools"], cluster_ip, scope)
-            self._scan_log_bundles(results["log_bundles"], cluster_ip, scope)
-            self._scan_bundles(results["bundles"], cluster_ip, scope)
+            for op_key, scan in self._scanners():
+                scan(results[op_key], cluster_ip, scope)
 
         for key in results:
             results[key].sort(key=lambda e: e["modified"], reverse=True)
 
         return results
+
+    def _scanners(self) -> List[Tuple[str, Callable[[List[Dict[str, Any]], Optional[str], _ScanScope], None]]]:
+        """Return ``(operation key, scanner)`` pairs in display order."""
+        return [
+            ("asbuilt_reports", self._scan_asbuilt_reports),
+            ("health_checks", self._scan_health_checks),
+            ("network_config", self._scan_network_config),
+            ("switch_config", self._scan_switch_config),
+            ("vnetmap", self._scan_vnetmap),
+            ("vperfsanity", self._scan_vperfsanity),
+            ("support_tools", self._scan_support_tools),
+            ("log_bundles", self._scan_log_bundles),
+            ("bundles", self._scan_bundles),
+        ]
+
+    def _has_unassigned_legacy(self) -> bool:
+        """Return True as soon as one legacy flat file carries only the Tech Port IP."""
+        scope = self._legacy_scope()
+        for _op_key, scan in self._scanners():
+            found: List[Dict[str, Any]] = []
+            scan(found, TECH_PORT_IP, scope)
+            if found:
+                return True
+        return False
 
     def _legacy_scope(self) -> _ScanScope:
         """The legacy flat directory tree under ``<data_dir>``."""
@@ -410,7 +427,7 @@ class ResultScanner:
                 }
             )
 
-        if any(self.scan_all(cluster_key=UNASSIGNED_LEGACY_KEY).values()):
+        if self._has_unassigned_legacy():
             choices.append({"param": "cluster_key", "value": UNASSIGNED_LEGACY_KEY, "label": UNASSIGNED_LEGACY_LABEL})
         return choices
 
@@ -457,14 +474,36 @@ class ResultScanner:
             )
         return result
 
-    def resolve_file_path(self, operation: str, filename: str) -> Optional[Path]:
-        """Resolve an operation + filename to an absolute path with safety checks."""
-        base_dirs = self._operation_base_dirs(operation)
-        for base in base_dirs:
+    def resolve_file_path(self, operation: str, filename: str, cluster_key: Optional[str] = None) -> Optional[Path]:
+        """Resolve an operation + filename to an absolute path with safety checks.
+
+        Returns the first of :meth:`find_file_paths`, or ``None`` when there is none.
+        """
+        matches = self.find_file_paths(operation, filename, cluster_key)
+        return matches[0] if matches else None
+
+    def find_file_paths(self, operation: str, filename: str, cluster_key: Optional[str] = None) -> List[Path]:
+        """Return every existing file named *filename* for *operation*.
+
+        Args:
+            operation: Operation key (for example ``vperfsanity``).
+            filename: File name relative to the operation's folder; a name that
+                resolves outside that folder never matches.
+            cluster_key: ``None`` searches every folder; ``""`` or
+                ``UNASSIGNED_LEGACY_KEY`` only the legacy flat tree; any other
+                value only that ``clusters/<key>/`` folder, so two clusters'
+                files with the same name are never confused.
+
+        Returns:
+            Matching absolute paths, per-cluster folders first, legacy flat last.
+        """
+        matches: List[Path] = []
+        for base in self._operation_base_dirs(operation, cluster_key):
+            base_root = base.resolve()
             candidate = (base / filename).resolve()
-            if candidate.exists() and str(candidate).startswith(str(base.resolve())):
-                return candidate
-        return None
+            if base_root in candidate.parents and candidate.is_file():
+                matches.append(candidate)
+        return matches
 
     # ------------------------------------------------------------------
     # Per-operation scanners
@@ -672,14 +711,21 @@ class ResultScanner:
                 return name
         return ""
 
-    def _operation_base_dirs(self, operation: str) -> List[Path]:
+    def _operation_base_dirs(self, operation: str, cluster_key: Optional[str] = None) -> List[Path]:
         """Return the base directories for a given operation key.
 
         Includes every per-cluster root's category dir plus the legacy flat
         dir so files segmented under ``clusters/<key>/`` are resolvable too.
+        *cluster_key* narrows the scopes as described in :meth:`resolve_file_path`.
         """
+        if cluster_key is None:
+            scopes = self._build_scopes()
+        elif cluster_key in ("", UNASSIGNED_LEGACY_KEY):
+            scopes = [self._legacy_scope()]
+        else:
+            scopes = [s for s in self._cluster_scopes() if s.cluster_key == cluster_key]
         dirs: List[Path] = []
-        for scope in self._build_scopes():
+        for scope in scopes:
             mapping: Dict[str, Path] = {
                 "asbuilt_reports": scope.reports,
                 "health_checks": scope.health,

@@ -1679,6 +1679,7 @@ class TestBundleCollectFreshness(unittest.TestCase):
 
         mock_bundler = MagicMock()
         mock_bundler.collect_results.return_value = {"vnetmap": Path("/tmp/v.json")}
+        mock_bundler.cluster_key = None
         mock_get_bundler.return_value = mock_bundler
         resp = self.client.post(
             "/advanced-ops/bundle/collect",
@@ -1694,6 +1695,7 @@ class TestBundleCollectFreshness(unittest.TestCase):
     def test_collect_without_registered_cluster_passes_no_since(self, mock_get_bundler):
         mock_bundler = MagicMock()
         mock_bundler.collect_results.return_value = {}
+        mock_bundler.cluster_key = None
         mock_get_bundler.return_value = mock_bundler
         resp = self.client.post(
             "/advanced-ops/bundle/collect",

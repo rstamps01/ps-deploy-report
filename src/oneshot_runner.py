@@ -2138,6 +2138,7 @@ class OneShotRunner:
             include_prior_vperf = bool(bundle_cfg.get("include_prior_vperfsanity", True))
             include_prior_vnet = bool(bundle_cfg.get("include_prior_vnetmap", True))
             bundler = ResultBundler(
+                output_dir=self._cluster_paths.bundles if self._cluster_paths is not None else None,
                 output_callback=self._output_callback,
                 include_prior_vperfsanity=include_prior_vperf,
                 include_prior_vnetmap=include_prior_vnet,
@@ -2183,6 +2184,7 @@ class OneShotRunner:
                 since=since,
                 operation_status=op_results,
                 operation_details=op_details,
+                cluster_key=self._cluster_key,
             )
             bundler.set_operation_log(
                 self._operation_log_snapshot(), secrets=self._credential_values(self._credentials)

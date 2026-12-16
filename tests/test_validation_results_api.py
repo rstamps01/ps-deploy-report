@@ -40,9 +40,11 @@ def _make_cluster_folder(data_dir: Path, key: str, name: str, marker_ip: str, ts
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    import app as app_module
     import utils
 
     monkeypatch.setattr(utils, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(app_module, "get_data_dir", lambda: tmp_path)
 
     _make_cluster_folder(tmp_path, KEY_A, "ACME-A", TECH_PORT_IP, "20260301_120000")
     _make_cluster_folder(tmp_path, KEY_B, "ACME-B", TECH_PORT_IP, "20260302_120000")
@@ -120,3 +122,127 @@ class TestResultsPageDropdown:
         html = client.get("/validation-results").get_data(as_text=True)
         assert "<b>ACME-X</b>" not in html
         assert "&lt;b&gt;ACME-X&lt;/b&gt;" in html
+
+    def test_unassigned_check_does_not_scan_everything(self, client, monkeypatch):
+        """Page load only needs to know whether one legacy Tech Port file exists."""
+        from result_scanner import ResultScanner
+
+        def _no_full_scan(self, *args, **kwargs):
+            raise AssertionError("get_filter_choices must not run scan_all")
+
+        monkeypatch.setattr(ResultScanner, "scan_all", _no_full_scan)
+        html = client.get("/validation-results").get_data(as_text=True)
+        assert 'data-param="cluster_key" value="__unassigned__"' in html
+
+
+SHARED_NAME = "vperfsanity_results_192.168.2.2_20260305_120000.txt"
+
+
+@pytest.fixture
+def same_named(tmp_path):
+    """The same file name in two Tech Port clusters and in the legacy flat tree."""
+    for key, body in ((KEY_A, "A"), (KEY_B, "B")):
+        (cluster_paths(tmp_path, key).scripts / SHARED_NAME).write_text(body)
+    legacy = tmp_path / "output" / "scripts"
+    legacy.mkdir(parents=True, exist_ok=True)
+    (legacy / SHARED_NAME).write_text("legacy")
+    return tmp_path
+
+
+class TestResultFileActionsClusterKey:
+    def test_view_uses_requested_cluster(self, client, same_named):
+        for key, body in ((KEY_A, b"A"), (KEY_B, b"B")):
+            resp = client.get(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}?cluster_key={key}")
+            assert resp.status_code == 200
+            assert resp.data == body
+
+    def test_empty_cluster_key_means_legacy_flat_tree(self, client, same_named):
+        resp = client.get(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}?cluster_key=&download")
+        assert resp.status_code == 200
+        assert resp.data == b"legacy"
+
+    def test_unknown_cluster_key_is_not_found(self, client, same_named):
+        resp = client.get(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}?cluster_key=../{KEY_A}")
+        assert resp.status_code == 404
+
+    def test_delete_removes_only_requested_cluster_file(self, client, same_named):
+        resp = client.delete(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}?cluster_key={KEY_B}")
+        assert resp.status_code == 200
+        assert not (cluster_paths(same_named, KEY_B).scripts / SHARED_NAME).exists()
+        assert (cluster_paths(same_named, KEY_A).scripts / SHARED_NAME).read_text() == "A"
+        assert (same_named / "output" / "scripts" / SHARED_NAME).read_text() == "legacy"
+
+    def test_same_name_without_cluster_key_is_refused(self, client, same_named):
+        assert client.get(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}").status_code == 409
+        assert client.delete(f"/validation-results/api/file/vperfsanity/{SHARED_NAME}").status_code == 409
+        assert (cluster_paths(same_named, KEY_A).scripts / SHARED_NAME).exists()
+        assert (cluster_paths(same_named, KEY_B).scripts / SHARED_NAME).exists()
+
+    def test_sibling_folder_with_same_prefix_is_not_served(self, client, tmp_path):
+        sibling = tmp_path / "output" / "scripts_old"
+        sibling.mkdir(parents=True)
+        (sibling / "vperfsanity_results_x.txt").write_text("outside")
+        resp = client.get("/validation-results/api/file/vperfsanity/..%2Fscripts_old%2Fvperfsanity_results_x.txt")
+        assert resp.status_code == 404
+
+    def test_page_sends_cluster_key_with_file_actions(self, client):
+        html = client.get("/validation-results").get_data(as_text=True)
+        assert "cluster_key=' + encodeURIComponent(e.cluster_key" in html
+
+
+class TestPerClusterBundleDownloads:
+    def test_create_writes_into_cluster_folder_and_downloads(self, client, tmp_path):
+        resp = client.post(
+            "/advanced-ops/bundle/create",
+            json={"cluster_name": VMS_HTTPS_IP, "cluster_ip": VMS_HTTPS_IP, "cluster_version": "5.3"},
+        )
+        data = resp.get_json()
+        assert resp.status_code == 200, data
+        assert data["cluster_key"] == KEY_C
+        assert (cluster_paths(tmp_path, KEY_C).bundles / data["name"]).exists()
+
+        dl = client.get(f"/advanced-ops/bundle/download/{data['name']}?cluster_key={KEY_C}")
+        assert dl.status_code == 200
+
+    def test_download_finds_unique_cluster_bundle_without_key(self, client):
+        resp = client.get("/advanced-ops/bundle/download/validation_bundle_ACME-A_20260301_120000.zip")
+        assert resp.status_code == 200
+
+    def test_download_with_key_only_looks_in_that_cluster(self, client):
+        name = "validation_bundle_ACME-A_20260301_120000.zip"
+        assert client.get(f"/advanced-ops/bundle/download/{name}?cluster_key={KEY_B}").status_code == 404
+        assert client.get(f"/advanced-ops/bundle/download/{name}?cluster_key=../{KEY_A}").status_code == 404
+
+    def test_download_empty_cluster_key_means_flat_folder(self, client, tmp_path):
+        flat = tmp_path / "output" / "bundles"
+        flat.mkdir(parents=True, exist_ok=True)
+        old = "validation_bundle_old_20250101_120000.zip"
+        (flat / old).write_bytes(b"PK")
+        assert client.get(f"/advanced-ops/bundle/download/{old}?cluster_key=").status_code == 200
+        name = "validation_bundle_ACME-A_20260301_120000.zip"
+        assert client.get(f"/advanced-ops/bundle/download/{name}?cluster_key=").status_code == 404
+
+    def test_download_rejects_sibling_folder_with_same_prefix(self, client, tmp_path):
+        sibling = tmp_path / "output" / "bundles_old"
+        sibling.mkdir(parents=True)
+        (sibling / "x.zip").write_bytes(b"PK")
+        assert client.get("/advanced-ops/bundle/download/..%2Fbundles_old%2Fx.zip").status_code in (400, 404)
+
+    def test_download_same_name_in_two_clusters_needs_key(self, client, tmp_path):
+        name = "validation_bundle_shared_20260306_120000.zip"
+        for key in (KEY_A, KEY_B):
+            with zipfile.ZipFile(cluster_paths(tmp_path, key).bundles / name, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({"metadata": {"cluster_ip": TECH_PORT_IP}}))
+        assert client.get(f"/advanced-ops/bundle/download/{name}").status_code == 409
+        assert client.get(f"/advanced-ops/bundle/download/{name}?cluster_key={KEY_B}").status_code == 200
+
+    def test_last_bundle_rehydrates_from_cluster_folders(self, client, tmp_path):
+        name = "validation_bundle_ACME-C_20260307_120000.zip"
+        manifest = {"run_started_at": "2026-03-07T12:00:00", "metadata": {"cluster_ip": VMS_HTTPS_IP}}
+        with zipfile.ZipFile(cluster_paths(tmp_path, KEY_C).bundles / name, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+
+        data = client.get(f"/advanced-ops/bundle/last?cluster_ip={VMS_HTTPS_IP}").get_json()
+        assert data["status"] == "ok"
+        assert data["name"] == name
+        assert data["cluster_key"] == KEY_C
