@@ -26,6 +26,11 @@ testing in that run, and it removes them afterwards, including after a failure o
 - Where a pre-existing file sits next to the tool's work, fingerprint it read-only (`stat`, hash) before
   and after, and fail loudly if it changed.
 
+## Owner-accepted as they are (2026-12-16, `docs/DECISIONS.md`)
+- vnetmap.py: its deploy to `/tmp/vast_scripts` and its `/vast/log/vnetmap-*.txt` output (not cluster files).
+- The VMS API-token fallback in `authenticate()`.
+- SSH/sudo entries in system logs (unavoidable for any remote access).
+
 ## Enforcement
 - Blocked workflows live in `src/workflows/cluster_safety.py` and refuse every step until reworked.
 - Every workflow that runs remote commands has a guardrail test that records each command sent (mocked

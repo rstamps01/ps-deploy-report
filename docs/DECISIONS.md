@@ -16,7 +16,7 @@ Append-only decision log (ADR-lite) **and** working-memory ledger for the agenti
 ### 2026-12-16 — Cluster safety: nothing existing on a cluster is ever changed (SAFE-1)
 - **Rule (owner, zero exceptions):** no existing file on the cluster is ever edited or overwritten; only files added for post-deployment testing are touched, and they are removed afterwards. Codified as always-applied rule `cluster-safety-18` (an exception to PIPE-T1's three always-on files, because it must hold in every session).
 - **Action:** audit found violations in vperfsanity, Support Tools and Log Bundle (shipped since at least v1.6.2); all three are blocked until reworked. NET-7's `switch_mapping.json` backup/restore is replaced by redirecting the tool's writes into a per-run folder; the open "failed restore" question is moot.
-- **Pending owner decisions:** vnetmap.py (leaves `/vast/log` reports, shared `/tmp/vast_scripts`), the API-token fallback, a field hotfix. **Approver:** user (2026-12-16).
+- **Owner decisions:** vnetmap.py is unchanged (its output file is not a cluster file); the API-token fallback stays; no v1.6.2 hotfix, SAFE-1 ships in v1.6.3. **Approver:** user (2026-12-16).
 
 ### 2026-11-11 — v1.6.3 scope: critical fixes + NET-7 (vnetmap_lldp)
 - **Scope:** v1.6.3 carries FR-16, TP-4, FR-10, FR-11, OBS-1, TP-3, HCF-3, FR-7 and NET-7 in one release. This is a deliberate exception to patch-only semver; the release notes name the two behavior changes (HCF-3, NET-7). FR-8/9/13–15, HUB-1–9 and DATA-1 move to v1.7.0. TP-3 moves to v1.7.0 if it cannot be reproduced before the cut.

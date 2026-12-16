@@ -19,7 +19,11 @@ against a cluster.
 | Log bundle | `sudo rm -rf /tmp/vast_log_bundle && sudo mkdir -p` on a fixed, guessable path before staging. Leaves `/tmp/vast_log_bundle_<ts>.tar.gz` (FR-11 / PR #52 removes it). | `log_bundle_workflow.py` ~L243–265 |
 | vnetmap_lldp (NET-7, unmerged) | `show-mapping` always overwrites `/userdata/switch_mapping.json` and creates `~/logs/vnetmap_<ts>.log`. | Fixed on `feature/NET-7-vnetmap-lldp` (`30f5c7d`): per-run `mktemp -d` folder, writes redirected, audited versions only, read-only fingerprint guard, cleanup step. |
 
-### Not compliant yet, not blocked (owner decision pending)
+### Not blocked (owner decisions 2026-12-16)
+
+vnetmap.py (including its `/tmp/vast_scripts` deploy), the API-token fallback and system-log entries are
+accepted as they are. The shared tool deploy is still reworked for the blocked tools; `SessionManager` stays on
+the follow-up list.
 
 | Area | Issue | Where |
 | --- | --- | --- |
