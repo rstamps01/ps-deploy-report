@@ -17,6 +17,7 @@ Author: Manus AI
 Date: September 26, 2025
 """
 
+import ipaddress
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -1627,7 +1628,10 @@ class VastDataExtractor:
         Extract and process port mapping data with enhanced designations.
 
         Three data sources in priority order:
-        1. ``use_vnetmap`` — vnetmap output parsed by ``VNetMapParser``
+        1. ``use_vnetmap`` — vnetmap output parsed by ``VNetMapParser``, or vnetmap_lldp
+           output parsed by ``VNetMapLLDPParser`` (``source == "lldp"``: switch names are
+           resolved to VMS ``mgmt_ip``, unresolved ones listed in ``unregistered_switches``,
+           ``data_source = "lldp"``, ``isl_discovered = False``)
         2. ``use_external`` — SSH-collected data from ``ExternalPortMapper``
         3. Static ``vnetmap_output.txt`` file (legacy fallback)
 
@@ -1656,9 +1660,41 @@ class VastDataExtractor:
             external_data: Optional[Dict[str, Any]] = None
             parser = None
             data_source = "Unknown"
+            isl_discovered = True
+            unregistered_switches: List[Dict[str, Any]] = []
+
+            # --- Path 1a: vnetmap_lldp output (LLDP from nodes, pre-parsed) ---
+            if (
+                use_vnetmap
+                and "port_mapping_vnetmap" in raw_data
+                and raw_data["port_mapping_vnetmap"].get("source") == "lldp"
+            ):
+                self.logger.info("Using vnetmap_lldp (LLDP from nodes) output as port mapping source")
+                topology, unregistered_switches = self._resolve_lldp_switch_names(
+                    raw_data["port_mapping_vnetmap"].get("topology", []), switches
+                )
+                if unregistered_switches:
+                    self.logger.warning(
+                        "LLDP switch(es) not registered in VMS: %s",
+                        ", ".join(sw["name"] for sw in unregistered_switches),
+                    )
+                enhanced_mapper = EnhancedPortMapper(
+                    cboxes=cboxes,
+                    dboxes=dboxes,
+                    cnodes=cnodes,
+                    dnodes=dnodes,
+                    switches=list(switches) + unregistered_switches,
+                    eboxes=eboxes,
+                    external_port_map=topology,
+                )
+                enhanced_data = enhanced_mapper.generate_enhanced_port_map(topology)
+                data_source = "lldp"
+                # Node-side LLDP sees only node-to-leaf links.
+                ipl_formatted = []
+                isl_discovered = False
 
             # --- Path 1: Vnetmap output (pre-parsed in app.py) ---
-            if use_vnetmap and "port_mapping_vnetmap" in raw_data:
+            elif use_vnetmap and "port_mapping_vnetmap" in raw_data:
                 self.logger.info("Using vnetmap output as port mapping source")
                 vnetmap_result = raw_data["port_mapping_vnetmap"]
                 topology = vnetmap_result.get("topology", [])
@@ -1829,6 +1865,8 @@ class VastDataExtractor:
                 "total_ipl_connections": total_ipl_connections,
                 "total_ipl_ports": total_ipl_ports,
                 "data_source": data_source,
+                "isl_discovered": isl_discovered,
+                "unregistered_switches": unregistered_switches,
                 "partial": external_data.get("partial", False) if external_data else False,
                 "partial_reason": external_data.get("partial_reason", "") if external_data else "",
                 "designation_format": {
@@ -1869,6 +1907,72 @@ class VastDataExtractor:
                 completeness=0.0,
                 status="error",
             )
+
+    @staticmethod
+    def _switch_name_variants(value: Any) -> List[str]:
+        """Lower-cased switch name, plus the name without its domain (never split for IPs)."""
+        name = str(value or "").strip().lower()
+        if not name:
+            return []
+        try:
+            ipaddress.ip_address(name)
+            return [name]
+        except ValueError:
+            pass
+        short = name.split(".", 1)[0]
+        return [name, short] if short and short != name else [name]
+
+    def _resolve_lldp_switch_names(
+        self, topology: List[Dict[str, Any]], switches: List[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Rewrite LLDP rows' ``switch_ip`` from the LLDP system name to the VMS ``mgmt_ip``.
+
+        Names match a VMS switch's ``name`` first, then its ``hostname``, case-insensitive,
+        with or without the domain. A name with no match keeps the name as its key and gets a
+        synthetic switch entry (``registered_in_vms: False``).
+
+        Args:
+            topology: ``VNetMapLLDPParser`` rows (``switch_ip`` holds the LLDP name).
+            switches: VMS switches (``switch_inventory["switches"]``).
+
+        Returns:
+            ``(rows, unregistered_switches)``: copied rows with ``switch_ip`` resolved, and one
+            synthetic switch per unresolved name in first-seen order.
+        """
+        mgmt_by_name: Dict[str, str] = {}
+        for field_name in ("name", "hostname"):
+            for sw in switches:
+                mgmt_ip = sw.get("mgmt_ip")
+                if not mgmt_ip:
+                    continue
+                for variant in self._switch_name_variants(sw.get(field_name)):
+                    mgmt_by_name.setdefault(variant, str(mgmt_ip))
+
+        rows: List[Dict[str, Any]] = []
+        unregistered: Dict[str, Dict[str, Any]] = {}
+        for row in topology:
+            name = str(row.get("switch_name") or row.get("switch_ip") or "").strip()
+            mgmt_ip = next(
+                (mgmt_by_name[v] for v in self._switch_name_variants(name) if v in mgmt_by_name),
+                None,
+            )
+            resolved = dict(row)
+            if mgmt_ip:
+                resolved["switch_ip"] = mgmt_ip
+            elif name:
+                resolved["switch_ip"] = name
+                unregistered.setdefault(
+                    name,
+                    {
+                        "mgmt_ip": name,
+                        "hostname": name,
+                        "name": name,
+                        "discovered_via": "lldp",
+                        "registered_in_vms": False,
+                    },
+                )
+            rows.append(resolved)
+        return rows, list(unregistered.values())
 
     def _format_lldp_ipl(self, lldp_neighbors: List[Dict[str, Any]], mapper: Any) -> List[Dict[str, Any]]:
         """Format LLDP neighbor data into IPL connection entries."""
