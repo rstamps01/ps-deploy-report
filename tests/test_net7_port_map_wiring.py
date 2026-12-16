@@ -221,6 +221,50 @@ class TestRunLLDPWorkflowForJob:
             params = {"cluster_ip": IP, "node_password": "pw"}
             assert _run_lldp_workflow_for_job(create_flask_app(), params, None, MagicMock()) is False
 
+    def _cleanup_wf(self, side_effect):
+        wf = MagicMock()
+        wf.CLEANUP_STEPS = (6,)
+        wf.CLEANUP_REQUIRED_AFTER_STEP = 1
+        wf.validate_prerequisites.return_value = (True, "ok")
+        wf.get_steps.return_value = [{"id": i} for i in range(1, 7)]
+        wf.run_step.side_effect = side_effect
+        return wf
+
+    def test_failed_step_still_removes_the_run_dir(self):
+        from app import _run_lldp_workflow_for_job, create_flask_app
+
+        wf = self._cleanup_wf(lambda sid: {"success": sid != 3})
+        with patch("workflows.vnetmap_lldp_workflow.VnetmapLLDPWorkflow", return_value=wf):
+            params = {"cluster_ip": IP, "node_password": "pw"}
+            assert _run_lldp_workflow_for_job(create_flask_app(), params, None, MagicMock()) is False
+        assert [c.args[0] for c in wf.run_step.call_args_list] == [1, 2, 3, 6]
+
+    def test_cancel_still_removes_the_run_dir(self):
+        from app import _JobCancelled, _run_lldp_workflow_for_job, create_flask_app
+
+        def run_step(sid):
+            if sid == 2:
+                raise _JobCancelled()
+            return {"success": True}
+
+        wf = self._cleanup_wf(run_step)
+        with patch("workflows.vnetmap_lldp_workflow.VnetmapLLDPWorkflow", return_value=wf):
+            with pytest.raises(_JobCancelled):
+                _run_lldp_workflow_for_job(
+                    create_flask_app(), {"cluster_ip": IP, "node_password": "pw"}, None, MagicMock()
+                )
+        assert [c.args[0] for c in wf.run_step.call_args_list] == [1, 2, 6]
+
+    def test_success_runs_cleanup_once(self):
+        from app import _run_lldp_workflow_for_job, create_flask_app
+
+        wf = self._cleanup_wf(lambda sid: {"success": True})
+        with patch("workflows.vnetmap_lldp_workflow.VnetmapLLDPWorkflow", return_value=wf):
+            assert _run_lldp_workflow_for_job(
+                create_flask_app(), {"cluster_ip": IP, "node_password": "pw"}, None, MagicMock()
+            )
+        assert [c.args[0] for c in wf.run_step.call_args_list] == [1, 2, 3, 4, 5, 6]
+
 
 # ---------------------------------------------------------------------------
 # One-Shot

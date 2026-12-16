@@ -219,6 +219,7 @@ class ToolManager:
         password: str,
         skip_mkdir: bool = False,
         port: int = 22,
+        remote_dir: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """
         Deploy a tool to CNode.
@@ -227,12 +228,14 @@ class ToolManager:
         1. Ensure remote directory exists (once)
         2. Try to download directly to CNode from internet
         3. If that fails, copy from local cache to CNode
+
+        ``remote_dir`` deploys into a folder the caller created (pass ``skip_mkdir=True``).
         """
         if tool_name not in self.TOOLS:
             return False, f"Unknown tool: {tool_name}"
 
         url = self.TOOLS[tool_name]["url"]
-        remote_path = f"{self.REMOTE_DIR}/{tool_name}"
+        remote_path = f"{remote_dir or self.REMOTE_DIR}/{tool_name}"
         local_path = self.get_local_tool_path(tool_name)
 
         self._emit("info", f"Deploying {tool_name} to CNode...")

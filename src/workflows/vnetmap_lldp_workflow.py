@@ -1,16 +1,21 @@
 """
 vnetmap_lldp Workflow (NET-7)
 
-5-step workflow that maps node data ports to switch ports from the LLDP neighbour data on
+6-step workflow that maps node data ports to switch ports from the LLDP neighbour data on
 the nodes, using ``vnetmap_lldp.py --operation show-mapping``. No switch login is needed,
 so it covers customer-managed switches where vnetmap.py cannot run.
 
-The workflow only reads LLDP service and package state on the nodes; it never changes
-them and never runs any tool operation other than show-mapping
-(``tests/test_vnetmap_lldp_guardrails.py`` enforces both).
+The workflow never edits, overwrites or removes an existing file on the cluster. The tool
+runs from a fresh ``mktemp -d`` folder that the cleanup step removes (also after a failure
+or cancel). The tool's only two writes (``/userdata/switch_mapping.json`` and
+``~/logs/vnetmap_<ts>.log``) are redirected into that folder, and the existing mapping
+file is fingerprinted read-only before and after the run. Only audited tool versions run.
+LLDP service and package state is only read (``tests/test_vnetmap_lldp_guardrails.py``).
 """
 
+import base64
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -23,9 +28,13 @@ from utils.ssh_adapter import run_ssh_command
 logger = get_logger(__name__)
 
 TOOL_NAME = "vnetmap_lldp.py"
-TOOL_COMMAND = "python3 /tmp/vast_scripts/vnetmap_lldp.py --operation show-mapping"
+TOOL_OPERATION = "show-mapping"
 MAPPING_FILE = "/userdata/switch_mapping.json"
-REMOTE_LOG_NOTE = "~/logs/vnetmap_<timestamp>.log"
+RUN_DIR_TEMPLATE = "/tmp/asbuilt_lldp.XXXXXXXX"  # nosec B108 - unique per run, removed by step 6
+RUN_DIR_RE = re.compile(r"^/tmp/asbuilt_lldp\.[A-Za-z0-9]{8}$")
+# Versions whose writes are known to be exactly SWITCH_MAPPING_FILE and LOG_DIR; any other
+# version is refused until it is re-audited.
+AUDITED_TOOL_VERSIONS = ("1.0.1",)
 CONFLUENCE_PAGE = "7347404806"
 MARKER = "[asbuilt-reporter]"
 
@@ -40,77 +49,85 @@ LLDPAD_PACKAGE_MISSING_MESSAGE = (
 )
 
 
-def build_show_mapping_script() -> str:
-    """Build the single remote shell command that runs show-mapping safely.
+WRAPPER_SOURCE = f"""
+import importlib.util, os, re, sys
+sys.dont_write_bytecode = True
+d = sys.argv[1]
+tool = os.path.join(d, {TOOL_NAME!r})
+with open(tool) as f:
+    src = f.read()
+m = re.search(r"^__version__\\s*=\\s*['\\"]([^'\\"]+)['\\"]", src, re.M)
+v = m.group(1) if m else None
+if v not in {AUDITED_TOOL_VERSIONS!r}:
+    print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py version %s is not audited; not run" % v)
+    sys.exit(4)
+spec = importlib.util.spec_from_file_location("vnetmap_lldp_tool", tool)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+if getattr(mod, "SWITCH_MAPPING_FILE", None) != {MAPPING_FILE!r} or not hasattr(mod, "LOG_DIR"):
+    print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py write paths changed; not run")
+    sys.exit(4)
+mod.SWITCH_MAPPING_FILE = os.path.join(d, "switch_mapping.json")
+mod.LOG_DIR = os.path.join(d, "logs")
+sys.argv = [{TOOL_NAME!r}, "--operation", {TOOL_OPERATION!r}]
+mod.main()
+"""
 
-    show-mapping overwrites ``/userdata/switch_mapping.json``, the file a Support engineer
-    may have saved for a later interface restore. The script copies any existing file to a
-    ``mktemp`` backup first and aborts (exit 3) without running the tool if that copy fails.
-    A ``trap`` on EXIT (signals exit through it) then restores the original, or removes the
-    new file when none existed, whether the tool succeeds, fails or is interrupted. The
-    tool's exit status is preserved. Progress lines start with :data:`MARKER`.
 
-    Returns:
-        One-line shell command for ``ScriptRunner.execute_remote``.
+def build_tool_command(run_dir: str) -> str:
+    """The only interpreter command sent to the CNode: the wrapper, run against ``run_dir``."""
+    encoded = base64.b64encode(WRAPPER_SOURCE.encode()).decode()
+    return f"python3 -c \"import base64;exec(base64.b64decode('{encoded}'))\" {run_dir}"
+
+
+def build_show_mapping_script(run_dir: str) -> str:
+    """Build the single remote shell command that runs show-mapping without touching existing files.
+
+    The tool runs from ``run_dir`` with its mapping file and log redirected into it. The
+    existing ``/userdata/switch_mapping.json`` is only fingerprinted (``stat``, plus a hash
+    when readable) before and after, and a ``guard-changed`` marker is printed if the
+    fingerprint differs. The tool's exit status is preserved.
+
+    Raises:
+        ValueError: ``run_dir`` is not a per-run ``mktemp`` folder.
     """
+    if not RUN_DIR_RE.match(run_dir):
+        raise ValueError(f"Refusing to run outside a per-run folder: {run_dir!r}")
     m = MAPPING_FILE
-    remote_dir = ToolManager.REMOTE_DIR
     return (
-        f"_VLM_BAK=$(mktemp {remote_dir}/.switch_mapping_backup.XXXXXX) || "
-        f'{{ echo "{MARKER} backup-failed: mktemp in {remote_dir} failed; show-mapping not run"; exit 3; }}; '
-        "_VLM_HAD=0; _VLM_DONE=0; "
-        f"if [ -e {m} ]; then "
-        f'if cp -p {m} "$_VLM_BAK"; then _VLM_HAD=1; echo "{MARKER} backup: saved existing {m}"; '
-        f'else rm -f "$_VLM_BAK"; echo "{MARKER} backup-failed: could not copy {m}; show-mapping not run"; '
-        "exit 3; fi; "
-        f'else echo "{MARKER} backup: no existing {m}"; fi; '
-        "_vlm_restore() { "
-        '[ "$_VLM_DONE" = 1 ] && return 0; _VLM_DONE=1; '
-        'if [ "$_VLM_HAD" = 1 ]; then '
-        f'if cp -p "$_VLM_BAK" {m}; then rm -f "$_VLM_BAK"; echo "{MARKER} restore: original {m} restored"; '
-        f'else echo "{MARKER} restore-failed: original {m} kept at $_VLM_BAK"; fi; '
-        f'else rm -f "$_VLM_BAK"; if [ -e {m} ]; then rm -f {m}; '
-        f'echo "{MARKER} restore: removed {m} written by this run (none existed before)"; '
-        f'else echo "{MARKER} restore: no {m} to remove"; fi; fi; '
-        "}; "
-        "trap _vlm_restore EXIT; trap 'exit 1' HUP INT QUIT TERM; "
-        f"{TOOL_COMMAND}; exit $?"
+        f"_vlm_fp() {{ if [ -e {m} ]; then stat -c '%s %Y %Z %i %a %u:%g' {m}; "
+        f"if [ -r {m} ]; then sha256sum < {m} | cut -c1-64; fi; else echo absent; fi; }}; "
+        "_VLM_G0=$(_vlm_fp 2>&1); "
+        f"cd {run_dir} && {build_tool_command(run_dir)}; _VLM_RC=$?; "
+        "_VLM_G1=$(_vlm_fp 2>&1); "
+        f'if [ "$_VLM_G0" = "$_VLM_G1" ]; then echo "{MARKER} guard-unchanged: {m}"; '
+        f'else echo "{MARKER} guard-changed: {m} changed during the run"; fi; '
+        "exit $_VLM_RC"
     )
 
 
-def parse_restore_markers(output: str) -> Dict[str, Any]:
-    """Read the backup/restore progress lines written by :func:`build_show_mapping_script`.
-
-    Args:
-        output: Remote stdout of the show-mapping script.
+def parse_guard_markers(output: str) -> Dict[str, Any]:
+    """Read the marker lines written by :func:`build_show_mapping_script` and the wrapper.
 
     Returns:
-        Dict with ``backup`` and ``restore`` (the marker text or ``None``), ``backup_failed``,
-        ``restore_failed`` and ``confirmed`` (True when a successful restore line was seen).
+        Dict with ``unchanged`` (True only when the guard confirmed the file is unchanged),
+        ``changed`` and ``unaudited`` flags, and the ``message`` of the last marker seen.
     """
-    status: Dict[str, Any] = {
-        "backup": None,
-        "restore": None,
-        "backup_failed": False,
-        "restore_failed": False,
-        "confirmed": False,
-    }
+    status: Dict[str, Any] = {"unchanged": False, "changed": False, "unaudited": False, "message": None}
     for raw in (output or "").splitlines():
         line = raw.strip()
         if not line.startswith(MARKER):
             continue
         kind, _, text = line[len(MARKER) :].strip().partition(": ")
-        if kind == "backup":
-            status["backup"] = text
-        elif kind == "backup-failed":
-            status["backup"] = text
-            status["backup_failed"] = True
-        elif kind == "restore":
-            status["restore"] = text
-            status["confirmed"] = True
-        elif kind == "restore-failed":
-            status["restore"] = text
-            status["restore_failed"] = True
+        if kind == "guard-unchanged":
+            status["unchanged"] = True
+        elif kind == "guard-changed":
+            status["changed"] = True
+        elif kind == "tool-unaudited":
+            status["unaudited"] = True
+        else:
+            continue
+        status["message"] = text
     return status
 
 
@@ -210,6 +227,8 @@ class VnetmapLLDPWorkflow:
     min_vast_version = "5.0"
 
     REQUIRED_SCRIPTS = [TOOL_NAME]
+    CLEANUP_STEPS = (6,)
+    CLEANUP_REQUIRED_AFTER_STEP = 1
 
     def __init__(self):
         self._output_callback: Optional[Callable[[str, str, Optional[str]], None]] = None
@@ -256,7 +275,10 @@ class VnetmapLLDPWorkflow:
             {
                 "id": 1,
                 "name": "Deploy vnetmap_lldp.py",
-                "description": "Deploy vnetmap_lldp.py to the CNode (internet-first, local cache fallback)",
+                "description": (
+                    "Create a new per-run folder on the CNode (mktemp -d /tmp/asbuilt_lldp.*) and deploy "
+                    "vnetmap_lldp.py into it (internet-first, local cache fallback)"
+                ),
             },
             {
                 "id": 2,
@@ -270,9 +292,9 @@ class VnetmapLLDPWorkflow:
                 "id": 3,
                 "name": "Run show-mapping",
                 "description": (
-                    f"Run vnetmap_lldp.py --operation show-mapping. {MAPPING_FILE} is backed up first and "
-                    "restored afterwards (or removed if none existed), also on failure. The tool's own log "
-                    f"{REMOTE_LOG_NOTE} is left on the CNode."
+                    "Run vnetmap_lldp.py --operation show-mapping with its mapping file and log redirected "
+                    f"into the per-run folder. No existing file is written; {MAPPING_FILE} is only "
+                    "fingerprinted before and after to prove it is unchanged."
                 ),
             },
             {
@@ -284,6 +306,11 @@ class VnetmapLLDPWorkflow:
                 "id": 5,
                 "name": "Save Output",
                 "description": "Save vnetmap_lldp output and results to the local output directory",
+            },
+            {
+                "id": 6,
+                "name": "Clean Up",
+                "description": "Remove the per-run folder from the CNode (also runs after a failure or cancel)",
             },
         ]
 
@@ -301,6 +328,7 @@ class VnetmapLLDPWorkflow:
             3: self._step_run_show_mapping,
             4: self._step_validate_results,
             5: self._step_save_output,
+            6: self._step_cleanup,
         }
 
         method = step_methods.get(step_id)
@@ -353,22 +381,25 @@ class VnetmapLLDPWorkflow:
             return {"success": False, "message": "Node SSH Password is required"}
 
         self.emit("info", f"Deploying {TOOL_NAME} to CNode (no switch credentials are used)...")
-        self.emit("info", f"Target: {user}@{host}:{ToolManager.REMOTE_DIR}")
+        rc, stdout, stderr = self._node_ssh(f"mktemp -d {RUN_DIR_TEMPLATE}", timeout=30)
+        run_dir = stdout.strip()
+        if rc != 0 or not RUN_DIR_RE.match(run_dir):
+            self.emit("error", f"Could not create a per-run folder on the CNode: {(stderr or stdout).strip()[:200]}")
+            return {"success": False, "message": "Could not create a per-run folder on the CNode"}
+        self._step_data["run_dir"] = run_dir
+        self.emit("info", f"Target: {user}@{host}:{run_dir} (new folder, removed by the Clean Up step)")
         self.emit("info", "Strategy: Internet download first, local cache fallback")
         self.emit("info", "")
 
         tool_manager = ToolManager(output_callback=self._output_callback)
-        dir_ok, dir_msg = tool_manager._ensure_remote_dir(host, user, password, port=ssh_port)
-        if not dir_ok:
-            self.emit("error", f"Failed to create remote directory: {dir_msg}")
-            return {"success": False, "message": f"Failed to create remote directory: {dir_msg}"}
-
-        ok, message = tool_manager.deploy_tool_to_cnode(TOOL_NAME, host, user, password, skip_mkdir=True, port=ssh_port)
+        ok, message = tool_manager.deploy_tool_to_cnode(
+            TOOL_NAME, host, user, password, skip_mkdir=True, port=ssh_port, remote_dir=run_dir
+        )
         if not ok:
             self.emit("error", f"Deployment failed for {TOOL_NAME}: {message}")
             return {"success": False, "message": f"Failed to deploy {TOOL_NAME}: {message}"}
 
-        remote_path = f"{ToolManager.REMOTE_DIR}/{TOOL_NAME}"
+        remote_path = f"{run_dir}/{TOOL_NAME}"
         self._step_data["remote_script"] = remote_path
         return {"success": True, "message": f"Deployed {TOOL_NAME} to CNode", "details": remote_path}
 
@@ -432,42 +463,43 @@ class VnetmapLLDPWorkflow:
         user = self._credentials.get("node_user", "vastdata")
         password = self._credentials.get("node_password")
 
-        self.emit("info", "Running vnetmap_lldp.py show-mapping (reads LLDP neighbours on the nodes)...")
-        self.emit(
-            "info",
-            f"{MAPPING_FILE} is backed up first and restored afterwards (removed if none existed), also on failure.",
-        )
-        self.emit("info", f"The tool writes its own log to {REMOTE_LOG_NOTE} on the CNode; that log is left in place.")
+        run_dir = str(self._step_data.get("run_dir") or "")
+        if not RUN_DIR_RE.match(run_dir):
+            self.emit("error", "No per-run folder from the deploy step; show-mapping was not run.")
+            return {"success": False, "message": "No per-run folder; show-mapping was not run"}
 
-        script = build_show_mapping_script()
+        self.emit("info", "Running vnetmap_lldp.py show-mapping (reads LLDP neighbours on the nodes)...")
+        self.emit("info", f"The tool's mapping file and log go into {run_dir}; no existing file is written.")
+
         result = self._script_runner.execute_remote(
             host=host,
             username=user,
             password=password,
-            command=script,
+            command=build_show_mapping_script(run_dir),
             timeout=900,
         )
         stdout = result.stdout or ""
-        restore = parse_restore_markers(stdout)
+        guard = parse_guard_markers(stdout)
         self._step_data["show_mapping_output"] = stdout
-        self._step_data["switch_mapping_restore"] = restore
-        self._step_data["tool_command"] = TOOL_COMMAND
-        self._step_data["remote_log"] = REMOTE_LOG_NOTE
+        self._step_data["existing_file_guard"] = guard
+        self._step_data["tool_command"] = (
+            f"{TOOL_NAME} --operation {TOOL_OPERATION} (wrapper redirects its writes into the per-run folder)"
+        )
 
-        if restore["backup_failed"]:
-            self.emit("error", f"Could not back up {MAPPING_FILE}; show-mapping was not run: {restore['backup']}")
-            return {
-                "success": False,
-                "message": f"Could not back up {MAPPING_FILE}; show-mapping was not run",
-                "details": restore["backup"],
-            }
-
-        if restore["restore_failed"]:
-            self.emit("error", f"{MAPPING_FILE} was not restored automatically: {restore['restore']}")
-        elif restore["confirmed"]:
-            self.emit("success", f"{MAPPING_FILE}: {restore['restore']}")
+        if guard["unaudited"]:
+            self.emit("error", f"{guard['message']}. Re-audit the new version before allowing it.")
+            return {"success": False, "message": "vnetmap_lldp.py version not audited; not run"}
+        if guard["changed"]:
+            self.emit(
+                "error",
+                f"ACTION REQUIRED: {MAPPING_FILE} changed while show-mapping ran. This workflow never writes it; "
+                "check the file and report this run.",
+            )
+            return {"success": False, "message": f"{MAPPING_FILE} changed during the run", "details": stdout}
+        if guard["unchanged"]:
+            self.emit("success", f"{MAPPING_FILE}: unchanged (fingerprint checked before and after)")
         else:
-            self.emit("warn", f"Could not confirm that {MAPPING_FILE} was restored; check it on the CNode.")
+            self.emit("warn", f"Could not confirm that {MAPPING_FILE} is unchanged; check it on the CNode.")
 
         if not result.success:
             self.emit("error", f"show-mapping exited with return code: {result.returncode}")
@@ -476,11 +508,7 @@ class VnetmapLLDPWorkflow:
                 "message": f"vnetmap_lldp show-mapping failed with rc={result.returncode}",
                 "details": result.stderr or stdout,
             }
-
-        message = "show-mapping completed"
-        if restore["restore_failed"]:
-            message += f"; {MAPPING_FILE} needs a manual restore"
-        return {"success": True, "message": message, "details": stdout}
+        return {"success": True, "message": "show-mapping completed", "details": stdout}
 
     def _step_validate_results(self) -> Dict[str, Any]:
         output = self._step_data.get("show_mapping_output", "")
@@ -566,13 +594,31 @@ class VnetmapLLDPWorkflow:
             "timestamp": timestamp,
             "cluster_ip": cluster_ip,
             "source": "lldp",
-            "tool_command": self._step_data.get("tool_command", TOOL_COMMAND),
+            "tool_command": self._step_data.get("tool_command"),
             "readiness": self._step_data.get("readiness", {}),
             "validation": self._step_data.get("validation_results", {}),
-            "switch_mapping_restore": self._step_data.get("switch_mapping_restore", {}),
-            "remote_log": f"{REMOTE_LOG_NOTE} left on the CNode",
+            "existing_file_guard": self._step_data.get("existing_file_guard", {}),
+            "remote_run_dir": self._step_data.get("run_dir"),
         }
         results_file.write_text(json.dumps(results_data, indent=2))
         self.emit("info", f"[SAVED] {results_file}")
 
         return {"success": True, "message": "Saved output files", "details": f"{output_file}\n{results_file}"}
+
+    def _step_cleanup(self) -> Dict[str, Any]:
+        run_dir = str(self._step_data.get("run_dir") or "")
+        if not run_dir:
+            self.emit("info", "No per-run folder to remove.")
+            return {"success": True, "message": "Nothing to clean up"}
+        if not RUN_DIR_RE.match(run_dir):
+            self.emit("error", f"Refusing to remove {run_dir!r}: not a per-run folder created by this workflow.")
+            return {"success": False, "message": "Refused to remove an unexpected path"}
+
+        self.emit("info", f"Removing the per-run folder {run_dir} from the CNode...")
+        rc, stdout, stderr = self._node_ssh(f"rm -rf -- {run_dir} && test ! -e {run_dir} && echo removed", timeout=60)
+        if rc != 0 or "removed" not in stdout:
+            self.emit("error", f"Could not remove {run_dir}: {(stderr or stdout).strip()[:200]}")
+            return {"success": False, "message": f"Could not remove {run_dir} from the CNode"}
+        self._step_data["run_dir_removed"] = True
+        self.emit("success", f"Removed {run_dir}; nothing from this run is left on the CNode.")
+        return {"success": True, "message": f"Removed {run_dir}"}

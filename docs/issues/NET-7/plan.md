@@ -85,11 +85,13 @@ flowchart LR
       on the nodes. Enabling it changes node configuration; arrange it with the customer (Confluence
       7347404806)." If no node has the `lldpad` package, the step fails with the tool's own requirement spelled
       out, because the tool stops without `-f` and we never pass `-f`.
-   3. *Run show-mapping:* one remote script built with `mktemp` and `trap`, as the vnetmap command is today. It
-      copies an existing `/userdata/switch_mapping.json` aside, runs
-      `python3 /tmp/vast_scripts/vnetmap_lldp.py --operation show-mapping`, then restores the original, or
-      removes the file if none existed before, so a Support engineer's saved `ifdown` mapping is never lost. The
-      `~/logs/vnetmap_<ts>.log` is left in place, and the step description says so.
+   3. *Run show-mapping:* (revised 2026-12-16, owner rule: no existing cluster file is ever edited or
+      overwritten.) Step 1 creates a new `mktemp -d /tmp/asbuilt_lldp.XXXXXXXX` folder and deploys the tool
+      into it. A small wrapper imports the tool, redirects `SWITCH_MAPPING_FILE` and `LOG_DIR` into that
+      folder, and runs `show-mapping`; versions not in `AUDITED_TOOL_VERSIONS` never run. The existing
+      `/userdata/switch_mapping.json` is only fingerprinted (`stat`, plus `sha256sum` when readable) before and
+      after; a difference fails the step with ACTION REQUIRED. Step 6 removes the folder, also after a failure
+      or cancel (`CLEANUP_STEPS = (6,)`). No backup or restore is needed because nothing existing is written.
    4. *Validate results:* parse; at least one connection; per-node coverage (nodes with fewer than two ports
       mapped are warned, not failed); report the switch names that did not resolve to a VMS switch.
    5. *Save output:* `vnetmap_lldp_output_{cluster_ip}_{ts}.txt` and `vnetmap_lldp_results_{cluster_ip}_{ts}.json`
@@ -118,7 +120,9 @@ flowchart LR
 It also scans the module source. It fails on: `ifdown`/`ifup` as an operation; `ip link set`; `systemctl` with
 `start|stop|restart|enable|disable|mask|unmask`; `yum|dnf|rpm -i|rpm -U|pip install`; `--operation` with any value
 other than `show-mapping`; `-f`/`--force`. It also asserts that the only Python invocation is
-`--operation show-mapping` and that the `switch_mapping.json` restore runs on both success and failure.
+the wrapper (which runs only `--operation show-mapping`), that no command writes outside the per-run folder,
+and, by running the wrapper locally against stub tools, that the tool's writes land in that folder, unaudited
+versions never run, and a changed `switch_mapping.json` is reported.
 
 ## Tests
 
@@ -129,7 +133,7 @@ other than `show-mapping`; `-f`/`--force`. It also asserts that the only Python 
   switch; `data_source = "lldp"`.
 - Mapper and diagram: name-keyed switches render; there are no ISL/IPL edges and the legend note is present; an
   e2e PNG test mirrors `test_e2e_vnetmap_diagram.py`.
-- Workflow: each step with mocked SSH; readiness passes, is partial, or is zero; restore of `switch_mapping.json`.
+- Workflow: each step with mocked SSH; readiness passes, is partial, or is zero; per-run folder, existing-file guard and cleanup.
 - Selector: the full truth table (Auto with or without credentials, all-auth-failed, partial auth, explicit
   vnetmap, explicit LLDP).
 - Report: source line and the unregistered-switch note; tool manager count; Reporter form posts

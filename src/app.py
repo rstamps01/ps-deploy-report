@@ -3284,10 +3284,14 @@ def _run_lldp_workflow_for_job(app: Any, params: Dict[str, Any], seg_cp: Optiona
     """
     import logging as _logging
 
+    from workflows import get_cleanup_plan
     from workflows.vnetmap_lldp_workflow import VnetmapLLDPWorkflow
 
+    wf = VnetmapLLDPWorkflow()
+    cleanup_steps, cleanup_after = get_cleanup_plan(wf)
+    reached = 0
+    cleaned = False
     try:
-        wf = VnetmapLLDPWorkflow()
         wf.set_output_callback(
             lambda level, msg, details=None: job_logger.log(getattr(_logging, level.upper(), _logging.INFO), msg)
         )
@@ -3309,7 +3313,9 @@ def _run_lldp_workflow_for_job(app: Any, params: Dict[str, Any], seg_cp: Optiona
         job_logger.info("Starting vnetmap_lldp workflow (%d steps, read-only)...", len(wf.get_steps()))
         for step in wf.get_steps():
             _check_cancel(app)
+            reached = step["id"]
             step_result = wf.run_step(step["id"])
+            cleaned = cleaned or step["id"] in cleanup_steps
             if not step_result.get("success"):
                 job_logger.warning(
                     "vnetmap_lldp step %d failed: %s — continuing without a fresh LLDP port map",
@@ -3324,6 +3330,13 @@ def _run_lldp_workflow_for_job(app: Any, params: Dict[str, Any], seg_cp: Optiona
     except Exception as exc:  # noqa: BLE001 - the report continues without it
         job_logger.warning("vnetmap_lldp workflow failed (%s) — continuing with existing data", exc)
         return False
+    finally:
+        if not cleaned and cleanup_steps and reached >= cleanup_after:
+            for cleanup_id in cleanup_steps:
+                try:
+                    wf.run_step(cleanup_id)
+                except Exception as exc:  # noqa: BLE001 - best effort; the step logs its own failure
+                    job_logger.warning("vnetmap_lldp cleanup step %d failed: %s", cleanup_id, exc)
 
 
 def _find_latest_vnetmap_output(cluster_ip: str, cluster_key: Optional[str] = None) -> Optional[Path]:

@@ -15,14 +15,26 @@ from workflows.vnetmap_lldp_workflow import (  # noqa: E402
     LLDP_NOT_RUNNING_MESSAGE,
     MAPPING_FILE,
     MARKER,
-    TOOL_COMMAND,
     VnetmapLLDPWorkflow,
     assess_lldp_readiness,
+    build_tool_command,
     parse_clush_lines,
-    parse_restore_markers,
+    parse_guard_markers,
 )
 
 CLUSTER_IP = "192.0.2.10"
+RUN_DIR = "/tmp/asbuilt_lldp.Qw3rTy9Z"
+
+
+def _mktemp_ssh(rc=0, out=f"{RUN_DIR}\n"):
+    def fake(host, user, password, command, timeout=30, **kwargs):
+        if command.startswith("mktemp -d "):
+            return rc, out, ""
+        return 0, "", ""
+
+    return patch("workflows.vnetmap_lldp_workflow.run_ssh_command", side_effect=fake)
+
+
 NODES = ["192.0.2.11", "192.0.2.12", "192.0.2.13"]
 
 
@@ -103,8 +115,9 @@ class TestRegistration:
             "Run show-mapping",
             "Validate Results",
             "Save Output",
+            "Clean Up",
         ]
-        assert "~/logs/vnetmap_<timestamp>.log" in steps[2]["description"]
+        assert "No existing file is written" in steps[2]["description"]
         assert MAPPING_FILE in steps[2]["description"]
 
     def test_prerequisites_need_node_credentials_only(self, workflow):
@@ -120,19 +133,29 @@ class TestRegistration:
 
 
 class TestDeploy:
-    def test_deploys_vnetmap_lldp_with_skip_mkdir(self, workflow):
-        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls:
-            tm_cls.REMOTE_DIR = "/tmp/vast_scripts"
+    def test_deploys_into_a_new_per_run_folder(self, workflow):
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh() as ssh:
             tm = tm_cls.return_value
-            tm._ensure_remote_dir.return_value = (True, "ok")
             tm.deploy_tool_to_cnode.return_value = (True, "Downloaded")
             result = workflow.run_step(1)
         assert result["success"] is True
+        assert ssh.call_args_list[0].args[3] == "mktemp -d /tmp/asbuilt_lldp.XXXXXXXX"
         args, kwargs = tm.deploy_tool_to_cnode.call_args
         assert args[0] == "vnetmap_lldp.py"
         assert args[1] == CLUSTER_IP
         assert kwargs["skip_mkdir"] is True
+        assert kwargs["remote_dir"] == RUN_DIR
         assert kwargs["port"] == 22
+        assert workflow._step_data["remote_script"] == f"{RUN_DIR}/vnetmap_lldp.py"
+        tm._ensure_remote_dir.assert_not_called()
+
+    @pytest.mark.parametrize("rc,out", [(1, ""), (0, "/tmp/vast_scripts\n"), (0, "/tmp/asbuilt_lldp.a;rm\n")])
+    def test_bad_mktemp_output_stops_before_deploy(self, workflow, rc, out):
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh(rc, out):
+            result = workflow.run_step(1)
+        assert result["success"] is False
+        tm_cls.return_value.deploy_tool_to_cnode.assert_not_called()
+        assert "run_dir" not in workflow._step_data
 
     def test_teleport_host_and_port(self, workflow):
         workflow.set_credentials(
@@ -144,9 +167,8 @@ class TestDeploy:
                 "node_password": "nodepass",
             }
         )
-        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls:
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh():
             tm = tm_cls.return_value
-            tm._ensure_remote_dir.return_value = (True, "ok")
             tm.deploy_tool_to_cnode.return_value = (True, "ok")
             workflow.run_step(1)
         args, kwargs = tm.deploy_tool_to_cnode.call_args
@@ -154,9 +176,8 @@ class TestDeploy:
         assert kwargs["port"] == 40022
 
     def test_deploy_failure(self, workflow):
-        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls:
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh():
             tm = tm_cls.return_value
-            tm._ensure_remote_dir.return_value = (True, "ok")
             tm.deploy_tool_to_cnode.return_value = (False, "Tool not in local cache")
             result = workflow.run_step(1)
         assert result["success"] is False
@@ -267,56 +288,78 @@ class TestReadinessHelpers:
 
 
 class TestShowMapping:
-    def _run(self, workflow, stdout, rc=0):
+    def _run(self, workflow, stdout, rc=0, run_dir=RUN_DIR):
         runner = MagicMock()
         runner.execute_remote.return_value = MagicMock(success=rc == 0, returncode=rc, stdout=stdout, stderr="")
         workflow._script_runner = runner
+        if run_dir:
+            workflow._step_data["run_dir"] = run_dir
         return workflow.run_step(3), runner
 
-    def test_runs_one_script_with_backup_and_trap(self, workflow):
-        stdout = f"LLDP Connection Mapping:\n{MARKER} backup: saved existing {MAPPING_FILE}\n"
-        stdout += f"{MARKER} restore: original {MAPPING_FILE} restored\n"
+    def test_runs_one_guarded_script_in_the_run_dir(self, workflow):
+        stdout = f"LLDP Connection Mapping:\n{MARKER} guard-unchanged: {MAPPING_FILE}\n"
         result, runner = self._run(workflow, stdout)
         assert result["success"] is True
         assert runner.execute_remote.call_count == 1
         cmd = runner.execute_remote.call_args.kwargs["command"]
-        assert "mktemp /tmp/vast_scripts/.switch_mapping_backup.XXXXXX" in cmd
-        assert "trap _vlm_restore EXIT" in cmd
-        assert cmd.count(TOOL_COMMAND) == 1
-        restore = workflow._step_data["switch_mapping_restore"]
-        assert restore["confirmed"] is True
+        assert cmd.count(build_tool_command(RUN_DIR)) == 1
+        assert f"cd {RUN_DIR} && " in cmd
+        assert "/tmp/vast_scripts" not in cmd
+        assert workflow._step_data["existing_file_guard"]["unchanged"] is True
         assert workflow._step_data["show_mapping_output"] == stdout
 
-    def test_tool_failure_still_reports_restore(self, workflow):
-        stdout = f"Operation failed - see logs for details\n{MARKER} restore: original {MAPPING_FILE} restored\n"
+    def test_no_run_dir_never_runs_the_tool(self, workflow):
+        result, runner = self._run(workflow, "", run_dir=None)
+        assert result["success"] is False
+        runner.execute_remote.assert_not_called()
+
+    def test_tool_failure_fails_step(self, workflow):
+        stdout = f"Operation failed - see logs for details\n{MARKER} guard-unchanged: {MAPPING_FILE}\n"
         result, _ = self._run(workflow, stdout, rc=1)
         assert result["success"] is False
         assert "rc=1" in result["message"]
-        assert workflow._step_data["switch_mapping_restore"]["confirmed"] is True
 
-    def test_backup_failure_fails_step(self, workflow):
-        stdout = f"{MARKER} backup-failed: could not copy {MAPPING_FILE}; show-mapping not run\n"
-        result, _ = self._run(workflow, stdout, rc=3)
-        assert result["success"] is False
-        assert "show-mapping was not run" in result["message"]
-
-    def test_restore_failure_is_reported(self, workflow):
-        stdout = (
-            f"{MARKER} restore-failed: original {MAPPING_FILE} kept at /tmp/vast_scripts/.switch_mapping_backup.AB12\n"
-        )
+    def test_changed_mapping_file_is_action_required(self, workflow):
+        stdout = f"{MARKER} guard-changed: {MAPPING_FILE} changed during the run\n"
         result, _ = self._run(workflow, stdout)
-        assert result["success"] is True
-        assert "manual restore" in result["message"]
-        assert workflow._step_data["switch_mapping_restore"]["restore_failed"] is True
+        assert result["success"] is False
+        assert "changed during the run" in result["message"]
 
-    def test_parse_restore_markers_none_existed(self):
-        status = parse_restore_markers(
-            f"{MARKER} backup: no existing {MAPPING_FILE}\n"
-            f"{MARKER} restore: removed {MAPPING_FILE} written by this run (none existed before)\n"
-        )
-        assert status["backup"].startswith("no existing")
-        assert status["restore"].startswith("removed")
-        assert status["confirmed"] is True
+    def test_unaudited_tool_version_fails(self, workflow):
+        stdout = f"{MARKER} tool-unaudited: vnetmap_lldp.py version 2.0 is not audited; not run\n"
+        result, _ = self._run(workflow, stdout, rc=4)
+        assert result["success"] is False
+        assert "not audited" in result["message"]
+
+    def test_missing_guard_line_warns_but_passes(self, workflow):
+        result, _ = self._run(workflow, "LLDP Connection Mapping:\n")
+        assert result["success"] is True
+        assert workflow._step_data["existing_file_guard"]["unchanged"] is False
+
+    def test_parse_guard_markers(self):
+        assert parse_guard_markers(f"{MARKER} guard-unchanged: x\n")["unchanged"] is True
+        assert parse_guard_markers(f"{MARKER} guard-changed: x\n")["changed"] is True
+        assert parse_guard_markers(f"{MARKER} tool-unaudited: v\n")["unaudited"] is True
+        assert parse_guard_markers("guard-changed: not a marker line\n")["changed"] is False
+
+
+class TestCleanup:
+    def test_removes_the_run_dir(self, workflow):
+        workflow._step_data["run_dir"] = RUN_DIR
+        with patch("workflows.vnetmap_lldp_workflow.run_ssh_command", return_value=(0, "removed\n", "")) as ssh:
+            result = workflow.run_step(6)
+        assert result["success"] is True
+        assert ssh.call_args.args[3] == f"rm -rf -- {RUN_DIR} && test ! -e {RUN_DIR} && echo removed"
+
+    def test_nothing_to_clean_without_run_dir(self, workflow):
+        with patch("workflows.vnetmap_lldp_workflow.run_ssh_command") as ssh:
+            assert workflow.run_step(6)["success"] is True
+        ssh.assert_not_called()
+
+    def test_reports_failed_removal(self, workflow):
+        workflow._step_data["run_dir"] = RUN_DIR
+        with patch("workflows.vnetmap_lldp_workflow.run_ssh_command", return_value=(1, "", "Permission denied")):
+            assert workflow.run_step(6)["success"] is False
 
 
 class TestValidate:
@@ -382,10 +425,11 @@ class TestSave:
         workflow._step_data.update(
             {
                 "show_mapping_output": "LLDP Connection Mapping:\n| acme-cn1 | ...",
-                "tool_command": TOOL_COMMAND,
+                "tool_command": "vnetmap_lldp.py --operation show-mapping",
                 "readiness": {"nodes": NODES},
                 "validation_results": {"total_connections": 2},
-                "switch_mapping_restore": {"confirmed": True},
+                "existing_file_guard": {"unchanged": True},
+                "run_dir": RUN_DIR,
             }
         )
         result = workflow.run_step(5)
@@ -396,8 +440,8 @@ class TestSave:
         assert outputs[0].read_text().startswith("LLDP Connection Mapping:")
         data = json.loads(results[0].read_text())
         assert data["source"] == "lldp"
-        assert data["tool_command"] == TOOL_COMMAND
-        assert data["switch_mapping_restore"] == {"confirmed": True}
-        assert "~/logs/vnetmap_<timestamp>.log" in data["remote_log"]
+        assert data["tool_command"] == "vnetmap_lldp.py --operation show-mapping"
+        assert data["existing_file_guard"] == {"unchanged": True}
+        assert data["remote_run_dir"] == RUN_DIR
         assert "nodepass" not in results[0].read_text()
         assert not list(tmp_path.glob("vnetmap_output_*"))

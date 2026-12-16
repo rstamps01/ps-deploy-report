@@ -1,16 +1,20 @@
-"""NET-7 guardrails: the vnetmap_lldp workflow never changes node configuration.
+"""NET-7 guardrails: the vnetmap_lldp workflow never changes node configuration or existing files.
 
 Every workflow step runs against mocked SSH while each command string is recorded, and the
 workflow module sources are scanned as text. Either surface failing a rule fails the test:
 no interface down/up operations, no ``ip link set``, no service state changes, no package
-installs, only ``--operation show-mapping``, never ``-f``/``--force`` to the tool. The
-``/userdata/switch_mapping.json`` backup/restore script is also executed under ``bash`` to
-prove the original is restored (or the new file removed) on success, failure and signals.
+installs, only ``--operation show-mapping``, never ``-f``/``--force`` to the tool, and no
+write outside the per-run ``mktemp -d`` folder. The wrapper and the show-mapping script are
+also executed locally against stub tools to prove the tool's writes land in the per-run
+folder, unaudited versions never run, and a changed ``/userdata/switch_mapping.json`` is
+reported.
 """
 
-import os
+import base64
 import re
+import secrets
 import shutil
+import string
 import subprocess
 import sys
 import types
@@ -23,13 +27,15 @@ import pytest
 SRC = Path(__file__).parent.parent / "src"
 sys.path.insert(0, str(SRC))
 
-from tool_manager import ToolManager  # noqa: E402
+from workflows import get_cleanup_plan  # noqa: E402
 from workflows import vnetmap_lldp_workflow as lldp_mod  # noqa: E402
 from workflows.vnetmap_lldp_workflow import (  # noqa: E402
     MAPPING_FILE,
-    TOOL_COMMAND,
+    RUN_DIR_RE,
+    WRAPPER_SOURCE,
     VnetmapLLDPWorkflow,
     build_show_mapping_script,
+    build_tool_command,
 )
 
 MODULE_SOURCES = [Path(lldp_mod.__file__), SRC / "workflows" / "topology_source.py"]
@@ -52,25 +58,37 @@ FORBIDDEN_PATTERNS: List[Tuple[str, str]] = [
     (r"vnetmap_lldp\.py\b[^;&|\n]*\s-[a-zA-Z]*f\b", "-f passed to vnetmap_lldp.py"),
 ]
 
+# Applied to commands sent to the node (not to Python source, where ``->`` and ``>=`` are code).
+SHELL_WRITE_PATTERNS: List[Tuple[str, str]] = [
+    (r"\b(?:cp|mv|tee|touch|chmod|chown|ln|truncate)\s", "file write command"),
+    (r"(?<![0-9&])>>?\s*(?!&)\S", "shell redirect"),
+]
+
 PYTHON_INVOCATION = re.compile(r"\bpython3?\b[^;&|\n\"']*")
 OPERATION_ARG = re.compile(r"--operation(?:\s+|=)['\"]?([\w-]+)")
+RM_TARGET = re.compile(r"\brm\s+-rf\s+--\s+(\S+)")
 
 CLUSTER_IP = "192.0.2.10"
 NODE_A = "192.0.2.11"
 NODE_B = "192.0.2.12"
+RUN_DIR = "/tmp/asbuilt_lldp.Ab3dE6gH"
 
 
-def _violations(text: str) -> List[str]:
+def _violations(text: str, shell: bool = True) -> List[str]:
     found = []
-    for pattern, label in FORBIDDEN_PATTERNS:
+    for pattern, label in FORBIDDEN_PATTERNS + (SHELL_WRITE_PATTERNS if shell else []):
         for m in re.finditer(pattern, text):
             found.append(f"{label}: {m.group(0)!r}")
     for m in OPERATION_ARG.finditer(text):
         if m.group(1) != "show-mapping":
             found.append(f"--operation {m.group(1)!r}")
     for m in PYTHON_INVOCATION.finditer(text):
-        if m.group(0).strip() != TOOL_COMMAND:
-            found.append(f"python invocation other than show-mapping: {m.group(0)!r}")
+        if m.group(0).strip().rstrip("\\").strip() != "python3 -c":
+            found.append(f"python invocation other than the wrapper: {m.group(0)!r}")
+    for m in RM_TARGET.finditer(text):
+        # In source the target is the ``{run_dir}`` placeholder, validated by RUN_DIR_RE first.
+        if not RUN_DIR_RE.match(m.group(1)) and (shell or m.group(1) != "{run_dir}"):
+            found.append(f"rm outside the per-run folder: {m.group(1)!r}")
     return found
 
 
@@ -119,13 +137,16 @@ def _fake_parser_module(rows=None) -> types.ModuleType:
 class _SSHRecorder:
     """Stand-in for ``run_ssh_command`` that records every command sent."""
 
-    def __init__(self, tool_rc: int = 0, lldpd_state: str = "active"):
+    def __init__(self, tool_rc: int = 0, lldpd_state: str = "active", guard: str = "guard-unchanged"):
         self.commands: List[str] = []
         self.tool_rc = tool_rc
         self.lldpd_state = lldpd_state
+        self.guard = guard
 
     def __call__(self, host, username, password, command, timeout=30, **kwargs):
         self.commands.append(command)
+        if command.startswith("mktemp -d "):
+            return 0, f"{RUN_DIR}\n", ""
         if command.strip() == "which clush":
             return 0, "/usr/bin/clush\n", ""
         if "is-active lldpd " in command:
@@ -141,26 +162,44 @@ class _SSHRecorder:
             )
         if "test -s" in command:
             return 0, "ok", ""
-        if TOOL_COMMAND in command:
-            out = "LLDP Connection Mapping:\n[asbuilt-reporter] restore: original restored\n"
+        if "exec(base64.b64decode(" in command:
+            out = f"LLDP Connection Mapping:\n[asbuilt-reporter] {self.guard}: {MAPPING_FILE}\n"
             return self.tool_rc, out, ""
+        if command.startswith("rm -rf -- "):
+            return 0, "removed\n", ""
         return 0, "", ""
 
 
-def _run_all_steps(tmp_path, recorder: _SSHRecorder) -> List[dict]:
+def _workflow(tmp_path) -> VnetmapLLDPWorkflow:
     wf = VnetmapLLDPWorkflow()
     wf.set_output_dir(tmp_path)
     wf.set_credentials({"cluster_ip": CLUSTER_IP, "node_user": "vastdata", "node_password": "nodepass"})
+    return wf
+
+
+def _patched(recorder: _SSHRecorder):
+    return (
+        patch("workflows.vnetmap_lldp_workflow.run_ssh_command", recorder),
+        patch("tool_manager.run_ssh_command", recorder),
+        patch("script_runner.run_ssh_command", recorder),
+        patch.dict(sys.modules, {"vnetmap_lldp_parser": _fake_parser_module()}),
+    )
+
+
+def _run_all_steps(tmp_path, recorder: _SSHRecorder) -> List[dict]:
+    """Run steps in order like the runners do: stop at a failure, then run the cleanup plan."""
+    wf = _workflow(tmp_path)
+    cleanup_steps, cleanup_after = get_cleanup_plan(wf)
     results = []
-    with patch("workflows.vnetmap_lldp_workflow.run_ssh_command", recorder), patch(
-        "tool_manager.run_ssh_command", recorder
-    ), patch("script_runner.run_ssh_command", recorder), patch.dict(
-        sys.modules, {"vnetmap_lldp_parser": _fake_parser_module()}
-    ):
+    p1, p2, p3, p4 = _patched(recorder)
+    with p1, p2, p3, p4:
         for step in wf.get_steps():
             result = wf.run_step(step["id"])
             results.append(result)
             if not result.get("success"):
+                if step["id"] >= cleanup_after:
+                    for cid in cleanup_steps:
+                        wf.run_step(cid)
                 break
     return results
 
@@ -177,7 +216,7 @@ class TestDetector:
             "python3 /tmp/vast_scripts/vnetmap_lldp.py --operation show-mapping -f",
             "python3 /tmp/vast_scripts/vnetmap_lldp.py -vf --operation show-mapping",
             "python3 /tmp/vast_scripts/vnetmap_lldp.py --operation show-mapping --force",
-            "python3 -c 'import os'",
+            "python3 /tmp/vast_scripts/vnetmap_lldp.py --operation show-mapping",
             "ifdown enp7s0f0",
             "sudo ip link set enp7s0f0 down",
             "clush -a 'sudo systemctl start lldpd'",
@@ -190,6 +229,11 @@ class TestDetector:
             "rpm -Uvh lldpd.rpm",
             "rpm -e lldpad",
             "pip install lldp",
+            f"cp -p {MAPPING_FILE} /tmp/backup",
+            f"echo x > {MAPPING_FILE}",
+            "echo x >> ~/logs/a.log",
+            "rm -rf -- /tmp/vast_scripts",
+            "chmod +x /vast/data/tool.py",
         ],
     )
     def test_flags_forbidden_command(self, command):
@@ -201,8 +245,9 @@ class TestDetector:
             "which clush",
             "clush -a 'systemctl is-active lldpd || true'",
             "clush -a 'rpm -q lldpad lldpd || true'",
-            f"rm -f {MAPPING_FILE}",
-            f"{TOOL_COMMAND}; exit $?",
+            "mktemp -d /tmp/asbuilt_lldp.XXXXXXXX",
+            f"rm -rf -- {RUN_DIR} && test ! -e {RUN_DIR} && echo removed",
+            build_show_mapping_script(RUN_DIR),
         ],
     )
     def test_allows_read_only_command(self, command):
@@ -225,15 +270,33 @@ class TestRecordedCommands:
         recorder = _SSHRecorder(tool_rc=tool_rc, lldpd_state=lldpd_state)
         _run_all_steps(tmp_path, recorder)
         assert recorder.commands
-        violations = [v for cmd in recorder.commands for v in _violations(cmd)]
+        # The deploy step's wget -O / chmod target a file inside the new per-run folder.
+        checked = [c for c in recorder.commands if not c.startswith(("wget ", f"chmod +x {RUN_DIR}/"))]
+        violations = [v for cmd in checked for v in _violations(cmd)]
         assert violations == []
 
-    def test_only_python_invocation_is_show_mapping(self, tmp_path):
+    @pytest.mark.parametrize(
+        "tool_rc,lldpd_state",
+        [(0, "active"), (1, "active"), (0, "inactive")],
+        ids=["success", "show-mapping-fails", "lldp-not-running"],
+    )
+    def test_every_write_stays_in_the_per_run_folder_and_is_removed(self, tmp_path, tool_rc, lldpd_state):
+        recorder = _SSHRecorder(tool_rc=tool_rc, lldpd_state=lldpd_state)
+        _run_all_steps(tmp_path, recorder)
+        for cmd in recorder.commands:
+            if cmd.startswith("wget "):
+                assert f"-O {RUN_DIR}/vnetmap_lldp.py" in cmd
+            if cmd.startswith("chmod "):
+                assert cmd == f"chmod +x {RUN_DIR}/vnetmap_lldp.py"
+        assert recorder.commands[-1].startswith(f"rm -rf -- {RUN_DIR} ")
+        assert not any("/tmp/vast_scripts" in cmd for cmd in recorder.commands)
+
+    def test_only_python_invocation_is_the_wrapper(self, tmp_path):
         recorder = _SSHRecorder()
         _run_all_steps(tmp_path, recorder)
         invocations = [m.group(0).strip() for cmd in recorder.commands for m in PYTHON_INVOCATION.finditer(cmd)]
-        assert invocations == [TOOL_COMMAND]
-        assert TOOL_COMMAND == f"python3 {ToolManager.REMOTE_DIR}/vnetmap_lldp.py --operation show-mapping"
+        assert invocations == ["python3 -c"]
+        assert any(build_tool_command(RUN_DIR) in cmd for cmd in recorder.commands)
 
     def test_no_sudo_or_lldp_client_commands_are_sent(self, tmp_path):
         recorder = _SSHRecorder()
@@ -246,116 +309,112 @@ class TestRecordedCommands:
         recorder = _SSHRecorder(lldpd_state="inactive")
         results = _run_all_steps(tmp_path, recorder)
         assert results[-1]["success"] is False
-        assert not any(TOOL_COMMAND in cmd for cmd in recorder.commands)
+        assert not any("exec(base64" in cmd for cmd in recorder.commands)
+
+    def test_changed_mapping_file_fails_the_step(self, tmp_path):
+        results = _run_all_steps(tmp_path, _SSHRecorder(guard="guard-changed"))
+        assert results[-1]["success"] is False
+        assert "changed during the run" in results[-1]["message"]
+
+    def test_unaudited_tool_fails_the_step(self, tmp_path):
+        results = _run_all_steps(tmp_path, _SSHRecorder(tool_rc=4, guard="tool-unaudited"))
+        assert results[-1]["success"] is False
+        assert "not audited" in results[-1]["message"]
+
+    def test_cleanup_refuses_unexpected_paths(self, tmp_path):
+        wf = _workflow(tmp_path)
+        wf._step_data["run_dir"] = "/tmp/vast_scripts"
+        recorder = _SSHRecorder()
+        p1, p2, p3, p4 = _patched(recorder)
+        with p1, p2, p3, p4:
+            assert wf.run_step(6)["success"] is False
+        assert recorder.commands == []
+
+    def test_show_mapping_script_refuses_unexpected_paths(self):
+        for bad in ("/tmp/vast_scripts", "/tmp/asbuilt_lldp.x; rm -rf /", "/userdata"):
+            with pytest.raises(ValueError):
+                build_show_mapping_script(bad)
+
+    def test_cleanup_is_declared_from_step_one(self):
+        assert get_cleanup_plan(VnetmapLLDPWorkflow()) == ((6,), 1)
 
 
 class TestModuleSource:
     @pytest.mark.parametrize("path", MODULE_SOURCES, ids=lambda p: p.name)
     def test_source_has_no_forbidden_command(self, path):
-        assert _violations(path.read_text()) == []
+        assert _violations(path.read_text(), shell=False) == []
 
-    def test_tool_command_is_the_only_python_literal(self):
-        source = Path(lldp_mod.__file__).read_text()
-        invocations = [m.group(0).strip() for m in PYTHON_INVOCATION.finditer(source)]
-        assert invocations == [TOOL_COMMAND]
+    def test_wrapper_runs_only_show_mapping_and_redirects_both_writes(self):
+        assert _violations(WRAPPER_SOURCE, shell=False) == []
+        assert "sys.argv = ['vnetmap_lldp.py', \"--operation\", 'show-mapping']" in WRAPPER_SOURCE
+        assert 'mod.SWITCH_MAPPING_FILE = os.path.join(d, "switch_mapping.json")' in WRAPPER_SOURCE
+        assert 'mod.LOG_DIR = os.path.join(d, "logs")' in WRAPPER_SOURCE
+        decoded = re.search(r"b64decode\('([^']+)'\)", build_tool_command(RUN_DIR)).group(1)
+        assert base64.b64decode(decoded).decode() == WRAPPER_SOURCE
 
 
-class TestSwitchMappingRestoreStructure:
-    def test_backup_then_trap_then_tool(self):
-        script = build_show_mapping_script()
-        backup = script.index(f'cp -p {MAPPING_FILE} "$_VLM_BAK"')
-        trap_exit = script.index("trap _vlm_restore EXIT")
-        trap_signals = script.index("trap 'exit 1' HUP INT QUIT TERM")
-        tool = script.index(TOOL_COMMAND)
-        assert backup < trap_exit < tool
-        assert trap_signals < tool
-        assert script.count(TOOL_COMMAND) == 1
-
-    def test_restore_function_restores_or_removes(self):
-        script = build_show_mapping_script()
-        body = script[script.index("_vlm_restore() {") : script.index("trap _vlm_restore EXIT")]
-        assert f'cp -p "$_VLM_BAK" {MAPPING_FILE}' in body
-        assert f"rm -f {MAPPING_FILE}" in body
-
-    def test_backup_failure_aborts_before_tool(self):
-        script = build_show_mapping_script()
-        abort = script.index("backup-failed: could not copy")
-        assert abort < script.index(TOOL_COMMAND)
-        assert "exit 3" in script[abort : script.index(TOOL_COMMAND)]
-
+STUB_TOOL = """
+__version__ = '{version}'
+import os
+LOG_DIR = os.path.expanduser('~/logs')
+SWITCH_MAPPING_FILE = '{mapping}'
+def main():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    open(os.path.join(LOG_DIR, 'vnetmap_x.log'), 'w').write('log')
+    open(SWITCH_MAPPING_FILE, 'w').write('[]')
+    {extra}
+"""
 
 BASH = shutil.which("bash")
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available")
-class TestSwitchMappingRestoreExecution:
+class TestWrapperExecution:
     ORIGINAL = '{"saved": "by support"}\n'
 
-    def _run(self, tmp_path, fake_tool: str, had_original: bool):
-        userdata = tmp_path / "userdata"
-        scripts = tmp_path / "scripts"
-        userdata.mkdir()
-        scripts.mkdir()
-        mapping = userdata / "switch_mapping.json"
-        if had_original:
-            mapping.write_text(self.ORIGINAL)
-        script = (
-            build_show_mapping_script()
-            .replace(MAPPING_FILE, str(mapping))
-            .replace(ToolManager.REMOTE_DIR, str(scripts))
-            .replace(TOOL_COMMAND.replace(ToolManager.REMOTE_DIR, str(scripts)), fake_tool.format(mapping=mapping))
-        )
-        proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
-        return proc, mapping, scripts
+    @pytest.fixture()
+    def run_dir(self):
+        path = Path("/tmp") / ("asbuilt_lldp." + "".join(secrets.choice(string.ascii_letters) for _ in range(8)))
+        path.mkdir()
+        assert RUN_DIR_RE.match(str(path)), path
+        yield path
+        shutil.rmtree(path, ignore_errors=True)
 
-    @pytest.mark.parametrize("tool_rc", [0, 1], ids=["tool-succeeds", "tool-fails"])
-    def test_original_restored(self, tmp_path, tool_rc):
-        proc, mapping, scripts = self._run(
-            tmp_path, f"sh -c 'echo NEW > {{mapping}}; exit {tool_rc}'", had_original=True
-        )
-        assert proc.returncode == tool_rc
-        assert mapping.read_text() == self.ORIGINAL
-        assert list(scripts.iterdir()) == []
-        assert "restore: original" in proc.stdout
+    def _run(self, run_dir: Path, tmp_path: Path, version="1.0.1", mapping=MAPPING_FILE, extra="pass"):
+        home = tmp_path / "home"
+        home.mkdir()
+        (run_dir / "vnetmap_lldp.py").write_text(STUB_TOOL.format(version=version, mapping=mapping, extra=extra))
+        guarded = tmp_path / "userdata_switch_mapping.json"
+        guarded.write_text(self.ORIGINAL)
+        script = build_show_mapping_script(str(run_dir)).replace(MAPPING_FILE, str(guarded))
+        env = {"HOME": str(home), "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/sbin"}
+        proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60, env=env)
+        return proc, guarded, home
 
-    @pytest.mark.parametrize("tool_rc", [0, 1], ids=["tool-succeeds", "tool-fails"])
-    def test_new_file_removed_when_none_existed(self, tmp_path, tool_rc):
-        proc, mapping, scripts = self._run(
-            tmp_path, f"sh -c 'echo NEW > {{mapping}}; exit {tool_rc}'", had_original=False
-        )
-        assert proc.returncode == tool_rc
-        assert not mapping.exists()
-        assert list(scripts.iterdir()) == []
+    def test_writes_land_in_run_dir_and_existing_file_is_unchanged(self, run_dir, tmp_path):
+        proc, guarded, home = self._run(run_dir, tmp_path)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert (run_dir / "switch_mapping.json").read_text() == "[]"
+        assert (run_dir / "logs" / "vnetmap_x.log").exists()
+        assert not (home / "logs").exists()
+        assert guarded.read_text() == self.ORIGINAL
+        assert "guard-unchanged" in proc.stdout
+        assert not (run_dir / "__pycache__").exists()
 
-    def test_original_restored_when_terminated(self, tmp_path):
-        proc, mapping, scripts = self._run(
-            tmp_path, "sh -c 'echo NEW > {mapping}; kill -TERM $PPID; exit 0'", had_original=True
-        )
-        assert proc.returncode != 0
-        assert mapping.read_text() == self.ORIGINAL
-        assert list(scripts.iterdir()) == []
+    def test_unaudited_version_never_runs(self, run_dir, tmp_path):
+        proc, guarded, home = self._run(run_dir, tmp_path, version="9.9.9")
+        assert proc.returncode == 4
+        assert "tool-unaudited" in proc.stdout
+        assert not (run_dir / "switch_mapping.json").exists()
+        assert not (home / "logs").exists()
 
-    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read mode-000 files")
-    def test_unreadable_original_aborts_without_running_tool(self, tmp_path):
-        sentinel = tmp_path / "tool_ran"
-        userdata = tmp_path / "userdata"
-        userdata.mkdir()
-        mapping = userdata / "switch_mapping.json"
-        mapping.write_text(self.ORIGINAL)
-        mapping.chmod(0)
-        scripts = tmp_path / "scripts"
-        scripts.mkdir()
-        script = (
-            build_show_mapping_script()
-            .replace(MAPPING_FILE, str(mapping))
-            .replace(ToolManager.REMOTE_DIR, str(scripts))
-            .replace(TOOL_COMMAND.replace(ToolManager.REMOTE_DIR, str(scripts)), f"touch {sentinel}")
-        )
-        try:
-            proc = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
-        finally:
-            mapping.chmod(0o600)
-        assert proc.returncode == 3
-        assert not sentinel.exists()
-        assert mapping.read_text() == self.ORIGINAL
-        assert list(scripts.iterdir()) == []
+    def test_changed_write_path_never_runs(self, run_dir, tmp_path):
+        proc, _guarded, home = self._run(run_dir, tmp_path, mapping="/etc/elsewhere.json")
+        assert proc.returncode == 4
+        assert "write paths changed" in proc.stdout
+        assert not (home / "logs").exists()
+
+    def test_external_change_to_mapping_file_is_reported(self, run_dir, tmp_path):
+        guarded = tmp_path / "userdata_switch_mapping.json"
+        proc, _g, _home = self._run(run_dir, tmp_path, extra=f"open({str(guarded)!r}, 'a').write('x')")
+        assert "guard-changed" in proc.stdout
