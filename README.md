@@ -336,11 +336,14 @@ python3 src/main.py --dev-mode
 | Workflow | Steps | Description |
 |----------|-------|-------------|
 | **vnetmap** | 7 | Download and run vnetmap.py for network topology validation |
+| **vnetmap (LLDP from nodes)** | 5 | Read-only port map from LLDP on the nodes with vnetmap_lldp.py; no switch login. Needs `lldpd` or `lldpad` already running on the nodes (never started by the tool) |
 | **VAST Support Tools** | 5 | Run vast_support_tools.py for cluster diagnostics |
 | **vperfsanity** | 7 | Deploy, extract, prepare (with cross-tenant view cleanup), run tests, collect results, upload, cleanup |
 | **VMS Log Bundle** | 5 | Discover log sizes, confirm collection, create and download bundle |
 | **Switch Configuration** | 3 | Extract switch config for backup/replacement; auto-detects Cumulus NVUE/NCLU and Mellanox switch types |
 | **Network Configuration** | 4 | Extract configure_network.py commands via gateway-proxied clush execution |
+
+**Port map source.** Run Vnetmap on the Reporter and the vnetmap operation in the Test Suite offer a source select: **Auto** (default) uses vnetmap.py (switch login) when switch credentials are given and `vnetmap_lldp.py` (LLDP from the nodes) when they are not, or when the login fails on every switch; **vnetmap** always logs into the switches; **LLDP from nodes** never does. An LLDP port map has no inter-switch links, and any switch LLDP reports that is not registered in VMS is listed in the report. Config keys: `advanced_operations.reporter_defaults.vnetmap_source` and `advanced_operations.defaults.vnetmap_source` (`auto`, `vnetmap` or `lldp`).
 
 ### Features
 
@@ -449,6 +452,8 @@ vast-asbuilt-reporter/
 │   ├── workflows/                # Workflow registry and implementations
 │   │   ├── __init__.py           #   Registry pattern
 │   │   ├── vnetmap_workflow.py
+│   │   ├── vnetmap_lldp_workflow.py  #   Read-only LLDP port map (vnetmap_lldp.py)
+│   │   ├── topology_source.py    #   Port-map source selection (Auto / vnetmap / LLDP)
 │   │   ├── vperfsanity_workflow.py
 │   │   ├── support_tool_workflow.py
 │   │   ├── log_bundle_workflow.py

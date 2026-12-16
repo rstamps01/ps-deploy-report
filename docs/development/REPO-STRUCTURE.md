@@ -50,7 +50,7 @@ The application follows the layered architecture in [`architecture-03`](../../.c
 | Concern | Modules |
 | --- | --- |
 | **Pipeline** | `api_handler` → `data_extractor` → `report_builder` |
-| **Port mapping** | `port_mapper`, `enhanced_port_mapper`, `external_port_mapper`, `vnetmap_parser` |
+| **Port mapping** | `port_mapper`, `enhanced_port_mapper`, `external_port_mapper`, `vnetmap_parser`, `vnetmap_lldp_parser` |
 | **Diagrams** | `network_diagram*`, `rack_diagram` |
 | **Advanced ops** | `advanced_ops`, `oneshot_runner`, `script_runner`, `tool_manager`, `session_manager`, `result_*`, `workflows/` |
 | **Web UI** | `app.py` |

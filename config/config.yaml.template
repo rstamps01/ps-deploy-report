@@ -253,10 +253,19 @@ advanced_operations:
     run_reporter: true
     health_check: true
     run_vnetmap: true
+    # Port map source when Run Vnetmap is selected (NET-7):
+    #   auto    - vnetmap (switch login) when switch credentials are given; LLDP from
+    #             the nodes (vnetmap_lldp.py) when they are not, or when the login
+    #             fails on every switch
+    #   vnetmap - always log into the switches with vnetmap.py
+    #   lldp    - read LLDP on the nodes only (needs lldpd/lldpad already running)
+    vnetmap_source: auto
 
   # Default selections for Test Suite (One-Shot) operations
   defaults:
     vnetmap: true
+    # Port map source for the vnetmap operation (auto | vnetmap | lldp; see above)
+    vnetmap_source: auto
     support_tool: true
     log_bundle: true
     switch_config: true

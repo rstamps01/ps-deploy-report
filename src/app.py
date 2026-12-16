@@ -524,6 +524,8 @@ def _register_routes(app: Flask) -> None:
             "teleport_node": form.get("teleport_node", "").strip(),
             "teleport_user": form.get("teleport_user", "vastdata").strip() or "vastdata",
             "run_vnetmap": form.get("run_vnetmap") == "1",
+            # NET-7: auto | vnetmap | lldp (port-map source when run_vnetmap is set).
+            "vnetmap_source": form.get("vnetmap_source", "auto").strip() or "auto",
             # RM-13: mirror the Test Suite tile so the Reporter tile also
             # honours "Advanced -> Autofill Password".  When ticked, the
             # backend expands the single UI-entered ``switch_password``
@@ -2178,6 +2180,7 @@ def _extract_oneshot_credentials(data: Dict[str, Any]) -> Dict[str, Any]:
         "teleport": data.get("teleport", False),
         "teleport_node": (data.get("teleport_node", "") or "").strip(),
         "teleport_user": (data.get("teleport_user", "vastdata") or "vastdata").strip() or "vastdata",
+        "vnetmap_source": (data.get("vnetmap_source", "auto") or "auto").strip() or "auto",
     }
 
 
@@ -2992,6 +2995,8 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
 
             if not use_vnetmap and port_map_source == SOURCE_LLDP:
                 job_logger.warning("No usable LLDP port map; switch SSH collection skipped (port map source: LLDP)")
+            elif not use_vnetmap and not has_switch_creds:
+                job_logger.warning("No usable port map output; switch SSH collection needs switch credentials")
             elif not use_vnetmap:
                 job_logger.info("Collecting port mapping data via SSH...")
                 port_data = _collect_port_mapping_web(params, raw_data, api_handler)
