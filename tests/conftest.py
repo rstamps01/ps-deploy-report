@@ -12,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict
+from unittest.mock import patch
 
 import pytest
 
@@ -256,3 +257,12 @@ def sample_config() -> Dict[str, Any]:
 def mock_api_responses_path():
     """Path to shared mock API response fixtures."""
     return Path(__file__).parent / "data" / "mock_api_responses.json"
+
+
+@pytest.fixture
+def cluster_writes_unblocked():
+    """Lift the SAFE-1 block so tests can keep exercising a blocked workflow's step logic."""
+    from workflows.cluster_safety import BLOCKED_WORKFLOWS
+
+    with patch.dict(BLOCKED_WORKFLOWS, clear=True):
+        yield

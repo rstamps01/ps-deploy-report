@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from script_runner import ScriptRunner
 from utils.logger import get_logger
 from utils.ssh_adapter import is_ssh_transport_failure, ssh_transport_failure_message
+from workflows.cluster_safety import BLOCKED_WORKFLOWS, blocked_result
 
 logger = get_logger(__name__)
 
@@ -26,7 +27,7 @@ class LogBundleWorkflow:
 
     name = "VMS Log Bundle"
     description = "Collect VMS log bundle for support analysis"
-    enabled = True
+    enabled = False  # SAFE-1: see workflows.cluster_safety
     min_vast_version = "5.0"
 
     LOG_DIRS = [
@@ -102,6 +103,10 @@ class LogBundleWorkflow:
         return True, "Prerequisites met"
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
+        if "log_bundle" in BLOCKED_WORKFLOWS:
+            result = blocked_result("log_bundle")
+            self.emit("error", str(result["message"]))
+            return dict(result)
         step_methods = {
             1: self._step_discover_sizes,
             2: self._step_confirm_collection,

@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from script_runner import ScriptRunner
 from utils.ssh_adapter import run_ssh_command
 from utils.logger import get_logger
+from workflows.cluster_safety import BLOCKED_WORKFLOWS, blocked_result
 
 logger = get_logger(__name__)
 
@@ -75,7 +76,7 @@ class SupportToolWorkflow:
 
     name = "VAST Support Tools"
     description = "Run vast_support_tools.py for cluster diagnostics"
-    enabled = True
+    enabled = False  # SAFE-1: see workflows.cluster_safety
     min_vast_version = "5.0"
 
     SCRIPT_URL = (
@@ -168,6 +169,10 @@ class SupportToolWorkflow:
         return True, "Prerequisites met"
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
+        if "support_tool" in BLOCKED_WORKFLOWS:
+            result = blocked_result("support_tool")
+            self.emit("error", str(result["message"]))
+            return dict(result)
         step_methods = {
             1: self._step_download_script,
             2: self._step_set_permissions,
