@@ -4,7 +4,7 @@ Goal: field-ready as-built PDF/JSON reports and post-install validation for VAST
 Phase: v1.6.2 shipped (2026-10-17); v1.6.3 in progress | Version: 1.6.2 | CI on `develop`: green (2026-12-17)
 
 ## Next 3
-1. NET-7 (`~/asbuilt-net7`): N1–N10, the no-write rework and its review follow-ups are done and the gate is green; next is N11, the PR to `develop` (`docs/issues/NET-7/handoff.md`).
+1. NET-7 in review: PR #58 to `develop`; owner to decide Auto when vnetmap skips before any login (`docs/issues/NET-7/handoff.md`).
 2. OBS-1 and FR-7, now unblocked (HCF-3 and FR-10 merged 2026-12-17).
 3. Lab gates before the v1.6.3 cut: FR-16 T8, TP-4 T8, FR-7, NET-7 on a cluster with LLDP active, TP-3 (owner deciding).
 

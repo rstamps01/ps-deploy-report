@@ -28,8 +28,14 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 
 ## Next
 
-- **N11:** open the PR to `develop` (body: summary, behavior change, no-write design, test evidence, N12 still
-  open). Then bugbot/security-review (they diff a stale base: verify findings), register to in-review.
+- **N11 done:** [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58) to `develop`. bugbot and
+  security-review found no blockers; fixed in `afb9ce9` (tool output can only make the guard fail; the
+  not-audited error names the refused version; developer-mode One-Shot sends the configured source).
+  Watch CI (the hung-tool `timeout` test runs only on Linux) and the manual UI check for the source select.
+- **Owner decision (open, bugbot):** Auto falls back to LLDP only after every switch login fails (confirmed
+  2026-12-16). When vnetmap skips before any login (Ethernet with no switches in VMS, or a node network config
+  problem), Auto ends with no port map; autofill fills the switch password, so Auto almost always tries vnetmap
+  first. Option: also fall back when vnetmap skipped without attempting a login.
 - **Owner decision 2026-12-17 (done in `da6fca2`):** when the downloaded tool is not audited, step 1 deploys the
   audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
   `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.

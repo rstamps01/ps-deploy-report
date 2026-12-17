@@ -9,9 +9,8 @@ tasks: [`tasks.md`](tasks.md). Owner decisions: `docs/DECISIONS.md` 2026-11-11.
 - Wave A merged to `develop` 2026-12-17: FR-11 #52 (`381e98a`), FR-10 #53 (`9a4ae12`), TP-4 #54 (`3eb19a5`),
   HCF-3 #55 (`b44327a`). TP-4 stays in review until its manual UI check (T8); its two pre-existing follow-ups
   (`bundle/last` keyed by IP only; rebuild-path bundles for Tech Port not cluster-scoped) are in the #54 comment.
-- NET-7 (`feature/NET-7-vnetmap-lldp`, pushed, no PR yet): N1–N10 committed, `develop` merged in (`65a9b3c`),
-  no-write hardening review follow-ups in `1bb397e` and `d96309e`; gate green (76%). PR (N11) next:
-  [`../NET-7/handoff.md`](../NET-7/handoff.md).
+- NET-7 (`feature/NET-7-vnetmap-lldp`): in review as [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58)
+  (2026-12-17; gate green, review findings fixed). Lab run (N12) before the cut.
 - SAFE-1 merged 2026-12-17 ([#57](https://github.com/rstamps01/ps-deploy-report/pull/57), `af3419e`): rule
   `cluster-safety-18` (core cluster files never changed; tool-owned resources and log-gathering `/tmp` staging
   allowed), empty `BLOCKED_WORKFLOWS` guard. Owner instruction: get approval before any change that removes,
@@ -27,8 +26,8 @@ after its PR merges, with owner approval.
 
 ## Next agent actions
 
-1. NET-7 in `~/asbuilt-net7`: open the PR to `develop` (N11; the `open-pr` skill is user-invoked) per
-   [`../NET-7/handoff.md`](../NET-7/handoff.md). N7–N10 and all review follow-ups are done.
+1. NET-7 in review: [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58); open owner decision on Auto
+   when vnetmap skips before any login, per [`../NET-7/handoff.md`](../NET-7/handoff.md).
 2. OBS-1 and FR-7 are unblocked (HCF-3 and FR-10 merged): one worktree each off `develop`, failing-first test,
    parent review + gate + PR.
 3. TP-4 follow-ups: owner to decide whether `bundle/last` keyed by IP becomes a v1.6.3 item.

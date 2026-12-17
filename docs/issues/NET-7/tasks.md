@@ -10,5 +10,5 @@
 - [x] N8 Reporter job and One-Shot wiring; output discovery for both filename patterns; bundler and Results scanner (parent)
 - [x] N9 Report source line and unregistered-switch note (parent)
 - [x] N10 UI source select (Reporter, Test Suite), config template keys, README (parent)
-- [ ] N11 Independent reviews and fixes (`82b9ab7`; no-write rework `30f5c7d` follow-ups in `1bb397e` and `d96309e`), targeted tests, changelog fragment, `quality-gate` (green, 76%) all done; PR to `develop` remaining
+- [x] N11 Independent reviews and fixes (`82b9ab7`; no-write rework follow-ups `1bb397e`, `d96309e`; cache fallback `da6fca2`; PR review fixes `afb9ce9`), changelog fragment, `quality-gate` (green, 76%), [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58) to `develop`
 - [ ] N12 Lab run on a cluster with LLDP already active on the nodes (owner); sanitized output added to fixtures
