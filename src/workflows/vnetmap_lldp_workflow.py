@@ -37,7 +37,8 @@ RUN_DIR_RE = re.compile(r"^/tmp/asbuilt_lldp\.[A-Za-z0-9]{8}$")
 # version is refused until it is re-audited. The SHA-256 pins the audited bytes, so a changed
 # file that keeps the version string is refused too.
 AUDITED_TOOL_VERSIONS = ("1.0.1",)
-AUDITED_TOOL_SHA256 = ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",)  # v1.0.1
+AUDITED_TOOL_SHA256: Tuple[str, ...] = tuple(ToolManager.TOOLS[TOOL_NAME]["audited_sha256"])
+SHA256_RE = re.compile(r"\b[0-9a-f]{64}\b")
 SHOW_MAPPING_SSH_TIMEOUT_S = 900
 # TOOL_TIMEOUT_S + the 10 s kill grace + SSH connect time stays under the step 3 SSH
 # timeout, so the remote tool is stopped and the guard still runs before the channel gives up.
@@ -323,7 +324,8 @@ class VnetmapLLDPWorkflow:
                 "name": "Deploy vnetmap_lldp.py",
                 "description": (
                     "Create a new per-run folder on the CNode (mktemp -d /tmp/asbuilt_lldp.*) and deploy "
-                    "vnetmap_lldp.py into it (internet-first, local cache fallback)"
+                    "vnetmap_lldp.py into it (internet-first, local cache fallback). Only an audited release "
+                    "is kept: a different download is replaced with the audited copy from the local cache."
                 ),
             },
             {
@@ -453,7 +455,37 @@ class VnetmapLLDPWorkflow:
         remote_path = f"{run_dir}/{TOOL_NAME}"
         self._step_data["remote_script"] = remote_path
         self.emit("info", f"When running steps one at a time, finish with step 6 (Clean Up) to remove {run_dir}.")
+
+        digest = self._remote_sha256(remote_path)
+        if digest not in AUDITED_TOOL_SHA256:
+            self.emit(
+                "warn",
+                f"The deployed {TOOL_NAME} (sha256 {(digest or 'unknown')[:16]}) is not an audited release; "
+                "using the audited copy from the local tool cache.",
+            )
+            if tool_manager.cached_tool_sha256(TOOL_NAME) not in AUDITED_TOOL_SHA256:
+                self.emit(
+                    "error",
+                    f"No audited {TOOL_NAME} is available: the local tool cache does not hold an audited copy. "
+                    "The published version must be audited before it can run.",
+                )
+                return {"success": False, "message": f"No audited {TOOL_NAME} available"}
+            ok, message = tool_manager.copy_cached_tool_to_cnode(
+                TOOL_NAME, host, user, password, remote_path, port=ssh_port
+            )
+            digest = self._remote_sha256(remote_path) if ok else None
+            if digest not in AUDITED_TOOL_SHA256:
+                self.emit("error", f"Could not deploy the audited {TOOL_NAME} from the local cache: {message}")
+                return {"success": False, "message": f"Could not deploy the audited {TOOL_NAME}"}
+        self._step_data["tool_sha256"] = digest
+        self.emit("success", f"{TOOL_NAME} is an audited release (sha256 {str(digest)[:16]})")
         return {"success": True, "message": f"Deployed {TOOL_NAME} to CNode", "details": remote_path}
+
+    def _remote_sha256(self, remote_path: str) -> Optional[str]:
+        """SHA-256 of a file on the CNode (read-only), or None when it cannot be read."""
+        rc, stdout, _stderr = self._node_ssh(f"sha256sum < {remote_path}", timeout=30)
+        found = SHA256_RE.findall(stdout) if rc == 0 else []
+        return str(found[-1]) if found else None
 
     def _step_check_readiness(self) -> Dict[str, Any]:
         self.emit("info", "Checking LLDP readiness (read-only; no service or package is changed)...")
@@ -661,6 +693,7 @@ class VnetmapLLDPWorkflow:
             "cluster_ip": cluster_ip,
             "source": "lldp",
             "tool_command": self._step_data.get("tool_command"),
+            "tool_sha256": self._step_data.get("tool_sha256"),
             "readiness": self._step_data.get("readiness", {}),
             "validation": self._step_data.get("validation_results", {}),
             "existing_file_guard": self._step_data.get("existing_file_guard", {}),

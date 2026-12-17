@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import subprocess
@@ -41,8 +42,9 @@ class TestToolManagerInit:
         assert entry["url"] == (
             "https://vastdatasupport.blob.core.windows.net/support-tools/main/support/vnetperf/vnetmap_lldp.py"
         )
-        assert set(entry) == set(ToolManager.TOOLS["vnetmap.py"])
+        assert set(entry) - {"audited_sha256"} == set(ToolManager.TOOLS["vnetmap.py"])
         assert entry["description"]
+        assert entry["audited_sha256"] == ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",)
 
     def test_get_tool_info_known(self, tool_manager):
         info = tool_manager.get_tool_info("vnetmap.py")
@@ -75,6 +77,46 @@ class TestToolManagerLocalOps:
         assert ok is True
         assert "vnetmap.py" in msg
         assert (tool_manager._local_tools_dir / "vnetmap.py").read_bytes() == b"test"
+
+    def _pin(self, tool_manager, content: bytes):
+        digest = hashlib.sha256(content).hexdigest()
+        return patch.dict(ToolManager.TOOLS["vnetmap_lldp.py"], {"audited_sha256": (digest,)})
+
+    @patch("tool_manager.requests.get")
+    def test_update_keeps_an_audited_cached_copy_over_an_unaudited_download(self, mock_get, tool_manager):
+        mock_get.return_value = MagicMock(content=b"new upstream")
+        cached = tool_manager.get_local_tool_path("vnetmap_lldp.py")
+        cached.write_bytes(b"audited")
+        with self._pin(tool_manager, b"audited"):
+            ok, msg = tool_manager.update_local_tool("vnetmap_lldp.py")
+        assert ok is True
+        assert "Kept the audited" in msg
+        assert cached.read_bytes() == b"audited"
+
+    @patch("tool_manager.requests.get")
+    def test_update_saves_an_audited_download(self, mock_get, tool_manager):
+        mock_get.return_value = MagicMock(content=b"audited")
+        cached = tool_manager.get_local_tool_path("vnetmap_lldp.py")
+        cached.write_bytes(b"older")
+        with self._pin(tool_manager, b"audited"):
+            ok, _msg = tool_manager.update_local_tool("vnetmap_lldp.py")
+        assert ok is True
+        assert cached.read_bytes() == b"audited"
+
+    @patch("tool_manager.requests.get")
+    def test_update_saves_an_unaudited_download_when_no_audited_copy_is_cached(self, mock_get, tool_manager):
+        mock_get.return_value = MagicMock(content=b"new upstream")
+        with self._pin(tool_manager, b"audited"):
+            ok, _msg = tool_manager.update_local_tool("vnetmap_lldp.py")
+        assert ok is True
+        assert tool_manager.get_local_tool_path("vnetmap_lldp.py").read_bytes() == b"new upstream"
+        warnings = [c.args[1] for c in tool_manager._output_callback.call_args_list if c.args[0] == "warn"]
+        assert any("not an audited release" in w for w in warnings)
+
+    def test_cached_tool_sha256(self, tool_manager):
+        assert tool_manager.cached_tool_sha256("vnetmap_lldp.py") is None
+        tool_manager.get_local_tool_path("vnetmap_lldp.py").write_bytes(b"x")
+        assert tool_manager.cached_tool_sha256("vnetmap_lldp.py") == hashlib.sha256(b"x").hexdigest()
 
     @patch("tool_manager.requests.get")
     def test_update_local_tool_network_error(self, mock_get, tool_manager):

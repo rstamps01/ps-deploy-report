@@ -7,6 +7,7 @@ Features:
 - Update tools button support
 """
 
+import hashlib
 import os
 import time
 import requests
@@ -37,6 +38,9 @@ class ToolManager:
         "vnetmap_lldp.py": {
             "url": "https://vastdatasupport.blob.core.windows.net/support-tools/main/support/vnetperf/vnetmap_lldp.py",
             "description": "Port map from node-side LLDP (no switch login)",
+            # SHA-256 of each release audited for the no-write wrapper (NET-7, cluster-safety-18): v1.0.1.
+            # Only these bytes run, and Update Tools keeps an audited copy rather than replace it.
+            "audited_sha256": ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",),
         },
         "mlnx_switch_api.py": {
             "url": "https://vastdatasupport.blob.core.windows.net/support-tools/main/support/vnetperf/mlnx_switch_api.py",
@@ -84,6 +88,13 @@ class ToolManager:
     def get_local_tool_path(self, tool_name: str) -> Path:
         """Get the local path for a tool."""
         return self._local_tools_dir / tool_name
+
+    def cached_tool_sha256(self, tool_name: str) -> Optional[str]:
+        """SHA-256 of the cached copy of a tool, or None when it is not cached or unreadable."""
+        try:
+            return hashlib.sha256(self.get_local_tool_path(tool_name).read_bytes()).hexdigest()
+        except OSError:
+            return None
 
     def get_tool_info(self, tool_name: str) -> Optional[Dict[str, Any]]:
         """Get information about a tool."""
@@ -156,6 +167,23 @@ class ToolManager:
         try:
             response = requests.get(url, timeout=60)
             response.raise_for_status()
+
+            audited = self.TOOLS[tool_name].get("audited_sha256")
+            digest = hashlib.sha256(response.content).hexdigest()
+            if audited and digest not in audited:
+                short = digest[:16]
+                if self.cached_tool_sha256(tool_name) in audited:
+                    self._emit(
+                        "warn",
+                        f"  The published {tool_name} (sha256 {short}) is not an audited release; "
+                        "kept the audited copy in the cache.",
+                    )
+                    return True, f"Kept the audited {tool_name}; the published version is not audited"
+                self._emit(
+                    "warn",
+                    f"  The published {tool_name} (sha256 {short}) is not an audited release and will not run "
+                    "until it is audited.",
+                )
 
             # Save to local cache
             local_path.write_bytes(response.content)
@@ -236,7 +264,6 @@ class ToolManager:
 
         url = self.TOOLS[tool_name]["url"]
         remote_path = f"{remote_dir or self.REMOTE_DIR}/{tool_name}"
-        local_path = self.get_local_tool_path(tool_name)
 
         self._emit("info", f"Deploying {tool_name} to CNode...")
 
@@ -268,7 +295,13 @@ class ToolManager:
 
         # Step 3: Fallback to local copy
         self._emit("warn", f"  Direct download failed, using local cache...")
+        return self.copy_cached_tool_to_cnode(tool_name, host, username, password, remote_path, port=port)
 
+    def copy_cached_tool_to_cnode(
+        self, tool_name: str, host: str, username: str, password: str, remote_path: str, port: int = 22
+    ) -> Tuple[bool, str]:
+        """Copy the locally cached tool to ``remote_path`` on the CNode (SCP) and make it executable."""
+        local_path = self.get_local_tool_path(tool_name)
         if not local_path.exists():
             self._emit("error", f"  Local cache not found: {local_path}")
             self._emit("info", "  Run 'Update Deployment Tools' first")

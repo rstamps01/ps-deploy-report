@@ -173,6 +173,8 @@ class _SSHRecorder:
             )
         if "test -s" in command:
             return 0, "ok", ""
+        if command == f"sha256sum < {RUN_DIR}/vnetmap_lldp.py":
+            return 0, f"{AUDITED_TOOL_SHA256[0]}  -\n", ""
         if "exec(base64.b64decode(" in command:
             out = f"LLDP Connection Mapping:\n[asbuilt-reporter] {self.guard}: {MAPPING_FILE}\n"
             return self.tool_rc, out, ""

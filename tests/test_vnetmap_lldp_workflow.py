@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from workflows import WorkflowRegistry  # noqa: E402
 from workflows.vnetmap_lldp_workflow import (  # noqa: E402
+    AUDITED_TOOL_SHA256,
     LLDP_NOT_RUNNING_MESSAGE,
     MAPPING_FILE,
     MARKER,
@@ -30,10 +31,18 @@ CLUSTER_IP = "192.0.2.10"
 RUN_DIR = "/tmp/asbuilt_lldp.Qw3rTy9Z"
 
 
-def _mktemp_ssh(rc=0, out=f"{RUN_DIR}\n"):
+AUDITED = AUDITED_TOOL_SHA256[0]
+OTHER = "0" * 64
+
+
+def _mktemp_ssh(rc=0, out=f"{RUN_DIR}\n", remote_hashes=(AUDITED,)):
+    hashes = iter(remote_hashes)
+
     def fake(host, user, password, command, timeout=30, **kwargs):
         if command.startswith("mktemp -d "):
             return rc, out, ""
+        if command == f"sha256sum < {RUN_DIR}/vnetmap_lldp.py":
+            return 0, f"{next(hashes)}  -\n", ""
         return 0, "", ""
 
     return patch("workflows.vnetmap_lldp_workflow.run_ssh_command", side_effect=fake)
@@ -151,7 +160,44 @@ class TestDeploy:
         assert kwargs["remote_dir"] == RUN_DIR
         assert kwargs["port"] == 22
         assert workflow._step_data["remote_script"] == f"{RUN_DIR}/vnetmap_lldp.py"
+        assert workflow._step_data["tool_sha256"] == AUDITED
         tm._ensure_remote_dir.assert_not_called()
+        tm.copy_cached_tool_to_cnode.assert_not_called()
+
+    def test_unaudited_download_is_replaced_with_the_audited_cached_copy(self, workflow):
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh(
+            remote_hashes=(OTHER, AUDITED)
+        ):
+            tm = tm_cls.return_value
+            tm.deploy_tool_to_cnode.return_value = (True, "Downloaded")
+            tm.cached_tool_sha256.return_value = AUDITED
+            tm.copy_cached_tool_to_cnode.return_value = (True, "Copied")
+            result = workflow.run_step(1)
+        assert result["success"] is True
+        tm.copy_cached_tool_to_cnode.assert_called_once_with(
+            "vnetmap_lldp.py", CLUSTER_IP, "vastdata", "nodepass", f"{RUN_DIR}/vnetmap_lldp.py", port=22
+        )
+        assert workflow._step_data["tool_sha256"] == AUDITED
+
+    def test_unaudited_download_without_an_audited_cache_fails(self, workflow):
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh(remote_hashes=(OTHER,)):
+            tm = tm_cls.return_value
+            tm.deploy_tool_to_cnode.return_value = (True, "Downloaded")
+            tm.cached_tool_sha256.return_value = None
+            result = workflow.run_step(1)
+        assert result["success"] is False
+        assert "No audited vnetmap_lldp.py" in result["message"]
+        tm.copy_cached_tool_to_cnode.assert_not_called()
+
+    def test_cached_copy_that_still_does_not_match_fails(self, workflow):
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh(remote_hashes=(OTHER, OTHER)):
+            tm = tm_cls.return_value
+            tm.deploy_tool_to_cnode.return_value = (True, "Downloaded")
+            tm.cached_tool_sha256.return_value = AUDITED
+            tm.copy_cached_tool_to_cnode.return_value = (True, "Copied")
+            result = workflow.run_step(1)
+        assert result["success"] is False
+        assert "Could not deploy the audited" in result["message"]
 
     @pytest.mark.parametrize("rc,out", [(1, ""), (0, "/tmp/vast_scripts\n"), (0, "/tmp/asbuilt_lldp.a;rm\n")])
     def test_bad_mktemp_output_stops_before_deploy(self, workflow, rc, out):
