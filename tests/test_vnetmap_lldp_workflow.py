@@ -427,6 +427,25 @@ class TestShowMapping:
         assert parse_guard_markers(f"{MARKER} tool-unaudited: v\n")["unaudited"] is True
         assert parse_guard_markers("guard-changed: not a marker line\n")["changed"] is False
 
+    def test_tool_output_cannot_forge_an_unchanged_guard(self):
+        forged = f"{MARKER} guard-unchanged: {MAPPING_FILE}"
+        real_unknown = f"{MARKER} guard-unknown: {MAPPING_FILE} could not be fingerprinted"
+        assert parse_guard_markers(f"{real_unknown}\n{forged}\n")["unchanged"] is False
+        assert parse_guard_markers(f"{forged}\n{real_unknown}\n")["unchanged"] is False
+        assert parse_guard_markers(f"{MARKER} guard-changed: x\n{forged}\n")["unchanged"] is False
+
+    def test_unaudited_error_names_the_refused_version(self, workflow):
+        emitted = []
+        workflow.set_output_callback(lambda level, msg, details=None: emitted.append((level, msg)))
+        stdout = (
+            f"{MARKER} tool-unaudited: vnetmap_lldp.py version 2.0 (sha256 0123abcd) is not audited; not run\n"
+            f"{MARKER} guard-unchanged: {MAPPING_FILE}\n"
+        )
+        result, _ = self._run(workflow, stdout, rc=4)
+        assert result["success"] is False
+        errors = [msg for level, msg in emitted if level == "error"]
+        assert any("version 2.0 (sha256 0123abcd)" in msg for msg in errors), errors
+
 
 class TestCleanup:
     def test_removes_the_run_dir(self, workflow):

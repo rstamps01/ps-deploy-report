@@ -1256,7 +1256,7 @@ async function runOneShotValidation() {
 
     try {
         var includeHealth = document.getElementById('oneShotIncludeHealth').checked;
-        var payload = Object.assign({}, creds, { selected_ops: selectedOps, include_health: includeHealth, use_default_creds: document.getElementById('useDefaultCreds').checked });
+        var payload = Object.assign({}, creds, { selected_ops: selectedOps, include_health: includeHealth, use_default_creds: document.getElementById('useDefaultCreds').checked, vnetmap_source: CFG_DEFAULTS.vnetmap_source || 'auto' });
         var resp = await fetch('/advanced-ops/oneshot/validate', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
         });
@@ -1367,7 +1367,8 @@ async function startOneShot() {
         selected_ops: selectedOps,
         include_report: includeReport,
         include_health: includeHealth,
-        use_default_creds: document.getElementById('useDefaultCreds').checked
+        use_default_creds: document.getElementById('useDefaultCreds').checked,
+        vnetmap_source: CFG_DEFAULTS.vnetmap_source || 'auto'
     });
 
     document.getElementById('btnOneShotStart').disabled = true;

@@ -147,34 +147,41 @@ def build_stop_tool_command(run_dir: str) -> str:
 def parse_guard_markers(output: str) -> Dict[str, Any]:
     """Read the marker lines written by :func:`build_show_mapping_script` and the wrapper.
 
+    The tool's own output comes first and may echo text from nodes and switches, so a marker
+    line in it can only make the result fail: ``unchanged`` needs the last guard line (the
+    shell's, printed after the tool exits) to say so, with no ``changed`` or ``unknown`` line
+    anywhere.
+
     Returns:
         Dict with ``unchanged`` (True only when the guard confirmed the file is unchanged),
-        ``changed``, ``unknown`` and ``unaudited`` flags, and the ``message`` of the last
-        marker seen.
+        ``changed``, ``unknown`` and ``unaudited`` flags, the wrapper's ``unaudited_message``,
+        and the ``message`` of the last marker seen.
     """
     status: Dict[str, Any] = {
         "unchanged": False,
         "changed": False,
         "unknown": False,
         "unaudited": False,
+        "unaudited_message": None,
         "message": None,
     }
+    last_guard = None
     for raw in (output or "").splitlines():
         line = raw.strip()
         if not line.startswith(MARKER):
             continue
         kind, _, text = line[len(MARKER) :].strip().partition(": ")
-        if kind == "guard-unchanged":
-            status["unchanged"] = True
-        elif kind == "guard-changed":
-            status["changed"] = True
-        elif kind == "guard-unknown":
-            status["unknown"] = True
+        if kind in ("guard-unchanged", "guard-changed", "guard-unknown"):
+            last_guard = kind
+            status["changed"] = status["changed"] or kind == "guard-changed"
+            status["unknown"] = status["unknown"] or kind == "guard-unknown"
         elif kind == "tool-unaudited":
             status["unaudited"] = True
+            status["unaudited_message"] = status["unaudited_message"] or text
         else:
             continue
         status["message"] = text
+    status["unchanged"] = last_guard == "guard-unchanged" and not status["changed"] and not status["unknown"]
     return status
 
 
@@ -571,7 +578,7 @@ class VnetmapLLDPWorkflow:
         )
 
         if guard["unaudited"]:
-            self.emit("error", f"{guard['message']}. Re-audit the new version before allowing it.")
+            self.emit("error", f"{guard['unaudited_message']}. Re-audit the new version before allowing it.")
             return {"success": False, "message": "vnetmap_lldp.py version not audited; not run"}
         if guard["changed"]:
             self.emit(

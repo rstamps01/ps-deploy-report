@@ -52,6 +52,10 @@ class TestReporterPage:
         source = (ROOT / "frontend" / "templates" / "advanced_ops.html").read_text()
         assert "CFG_DEFAULTS[wf.id] : wf.id !== 'vnetmap_lldp';" in source
 
+    def test_advanced_ops_one_shot_sends_the_configured_source(self):
+        source = (ROOT / "frontend" / "templates" / "advanced_ops.html").read_text()
+        assert source.count("vnetmap_source: CFG_DEFAULTS.vnetmap_source || 'auto'") == 2
+
 
 class TestConfigTemplate:
     def test_defaults_are_auto(self):
