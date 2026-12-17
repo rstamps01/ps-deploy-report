@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests as _requests_lib
 
 from tool_manager import TOOL_FRESHNESS_WARN_DAYS
+from utils.alarm_policy import alarm_fail_on_from_config
 from utils.logger import get_logger, is_access_log_record
 from workflows.topology_source import (
     SOURCE_LLDP,
@@ -202,7 +203,12 @@ class OneShotRunner:
         config_path: Optional[str] = None,
         use_default_creds: bool = False,
     ):
-        self._selected_ops = selected_ops
+        from workflows.cluster_safety import blocked_ids, blocked_message
+
+        # SAFE-1: blocked ids never reach pre-validation (node/internet probes, the vperfsanity
+        # VIP-pool login) or the operations phase.
+        blocked = blocked_ids(selected_ops)
+        self._selected_ops = [op for op in selected_ops if op not in blocked]
         self._credentials = credentials
         self._include_report = include_report
         self._include_health = include_health
@@ -211,6 +217,11 @@ class OneShotRunner:
         self._config_path = config_path
         self._use_default_creds = use_default_creds
         self._state = OneShotState()
+        for op_id in blocked:
+            self._emit("warn", f"Skipping {op_id}: {blocked_message(op_id)}")
+            for cat in self._categories_for(self._OP_CATEGORY_MAP.get(op_id, op_id)):
+                self._state.operation_results[cat] = "skipped"
+                self._state.operation_details[cat] = blocked_message(op_id)
         self._lock = threading.Lock()
         self._tunnel = None
         self._tunnel_address: Optional[str] = None
@@ -1477,6 +1488,7 @@ class OneShotRunner:
                 ssh_config=ssh_config,
                 switch_ssh_config=switch_ssh_config,
                 cancel_event=self._cancel_event,
+                alarm_fail_on=alarm_fail_on_from_config(config),
             )
 
             tier_desc = f"Tier {', '.join(str(t) for t in tiers)}"
@@ -1901,7 +1913,11 @@ class OneShotRunner:
                     self._emit("info", f"Running health checks ({tier_desc})...")
 
                     checker = HealthChecker(
-                        api_handler=api, ssh_config=ssh_cfg, switch_ssh_config=sw_cfg, cancel_event=self._cancel_event
+                        api_handler=api,
+                        ssh_config=ssh_cfg,
+                        switch_ssh_config=sw_cfg,
+                        cancel_event=self._cancel_event,
+                        alarm_fail_on=alarm_fail_on_from_config(config),
                     )
                     hc_report = checker.run_all_checks(tiers=tiers)
 
@@ -2215,6 +2231,7 @@ class OneShotRunner:
             include_prior_vperf = bool(bundle_cfg.get("include_prior_vperfsanity", True))
             include_prior_vnet = bool(bundle_cfg.get("include_prior_vnetmap", True))
             bundler = ResultBundler(
+                output_dir=self._cluster_paths.bundles if self._cluster_paths is not None else None,
                 output_callback=self._output_callback,
                 include_prior_vperfsanity=include_prior_vperf,
                 include_prior_vnetmap=include_prior_vnet,
@@ -2260,6 +2277,7 @@ class OneShotRunner:
                 since=since,
                 operation_status=op_results,
                 operation_details=op_details,
+                cluster_key=self._cluster_key,
             )
             bundler.set_operation_log(
                 self._operation_log_snapshot(), secrets=self._credential_values(self._credentials)

@@ -1135,7 +1135,7 @@ async function downloadResults() {
                 if (lastData.status === 'ok' && lastData.name) {
                     outputPane.append('info', 'Downloading last one-shot bundle: ' + lastData.name);
                     var aLast = document.createElement('a');
-                    aLast.href = '/advanced-ops/bundle/download/' + encodeURIComponent(lastData.name);
+                    aLast.href = '/advanced-ops/bundle/download/' + encodeURIComponent(lastData.name) + (lastData.cluster_key ? '?cluster_key=' + encodeURIComponent(lastData.cluster_key) : '');
                     aLast.download = lastData.name;
                     document.body.appendChild(aLast); aLast.click(); document.body.removeChild(aLast);
                     outputPane.append('success', 'Download started: ' + lastData.name);
@@ -1174,7 +1174,7 @@ async function downloadResults() {
         var createData = await createResp.json();
         if (createData.status === 'error') { outputPane.append('error', createData.message); return; }
         outputPane.append('success', 'Bundle created: ' + createData.name + ' (' + createData.size + ')');
-        var a = document.createElement('a'); a.href = '/advanced-ops/bundle/download/' + createData.name; a.download = createData.name; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        var a = document.createElement('a'); a.href = '/advanced-ops/bundle/download/' + encodeURIComponent(createData.name) + (createData.cluster_key ? '?cluster_key=' + encodeURIComponent(createData.cluster_key) : ''); a.download = createData.name; document.body.appendChild(a); a.click(); document.body.removeChild(a);
         outputPane.append('success', 'Download started: ' + createData.name);
     } catch (e) { outputPane.append('error', 'Failed to create bundle: ' + e.message); }
 }

@@ -10,5 +10,5 @@
 - [x] N8 Reporter job and One-Shot wiring; output discovery for both filename patterns; bundler and Results scanner (parent)
 - [x] N9 Report source line and unregistered-switch note (parent)
 - [x] N10 UI source select (Reporter, Test Suite), config template keys, README (parent)
-- [ ] N11 Independent review (done; fixes in `82b9ab7`), targeted tests, changelog fragment, `quality-gate` (green), PR to `develop` (waiting on the owner's `switch_mapping.json` restore decision)
+- [ ] N11 Independent review (done; fixes in `82b9ab7`), no-write rework `30f5c7d` review follow-ups, targeted tests, changelog fragment, `quality-gate`, PR to `develop` (restore question moot after `30f5c7d`)
 - [ ] N12 Lab run on a cluster with LLDP already active on the nodes (owner); sanitized output added to fixtures
