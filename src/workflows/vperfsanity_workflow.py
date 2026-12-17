@@ -38,7 +38,7 @@ class VperfsanityWorkflow:
 
     name = "VAST vperfsanity"
     description = "Run vperfsanity for storage performance validation"
-    enabled = "vperfsanity" not in BLOCKED_WORKFLOWS
+    enabled = True
     min_vast_version = "5.0"
 
     PACKAGE_NAME = "vperfsanity-latest-stable.tar.gz"

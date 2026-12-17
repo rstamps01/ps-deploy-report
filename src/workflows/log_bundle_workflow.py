@@ -27,7 +27,7 @@ class LogBundleWorkflow:
 
     name = "VMS Log Bundle"
     description = "Collect VMS log bundle for support analysis"
-    enabled = "log_bundle" not in BLOCKED_WORKFLOWS
+    enabled = True
     min_vast_version = "5.0"
 
     LOG_DIRS = [

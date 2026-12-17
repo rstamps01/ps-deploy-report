@@ -24,8 +24,10 @@ TRANSCRIPT_TIER = "transcript"
 
 def is_blocked_workflow(workflow_id: str) -> bool:
     """True when SAFE-1 blocks the workflow; it must not start or contact the cluster."""
-    from workflows.cluster_safety import BLOCKED_WORKFLOWS
-
+    try:
+        from workflows.cluster_safety import BLOCKED_WORKFLOWS
+    except ImportError:  # fallback definitions only; they have no instance that could run
+        return False
     return workflow_id in BLOCKED_WORKFLOWS
 
 
@@ -144,7 +146,7 @@ class AdvancedOpsManager:
                 "name": "VAST Support Tools",
                 "description": "Run vast_support_tools.py for diagnostics",
                 "min_vast_version": "5.0",
-                "enabled": False,
+                "enabled": True,
                 "steps": [
                     {
                         "id": 1,
@@ -162,7 +164,7 @@ class AdvancedOpsManager:
                 "name": "vperfsanity Performance Test",
                 "description": "Run vperfsanity performance validation",
                 "min_vast_version": "5.0",
-                "enabled": False,
+                "enabled": True,
                 "steps": [
                     {"id": 1, "name": "Download Package", "description": "Download vperfsanity package"},
                     {"id": 2, "name": "Prepare Infrastructure", "description": "Set up test environment"},
@@ -177,7 +179,7 @@ class AdvancedOpsManager:
                 "name": "VMS Log Bundle",
                 "description": "Collect VMS log bundle for support",
                 "min_vast_version": "5.0",
-                "enabled": False,
+                "enabled": True,
                 "steps": [
                     {"id": 1, "name": "Discover Log Sizes", "description": "Check available log sizes"},
                     {"id": 2, "name": "Confirm Collection", "description": "User confirmation for large bundles"},
@@ -237,7 +239,7 @@ class AdvancedOpsManager:
                 "name": w["name"],
                 "description": w["description"],
                 "step_count": len(w["steps"]),
-                "enabled": w["enabled"],
+                "enabled": w["enabled"] and not is_blocked_workflow(w["id"]),
             }
             for w in self._workflows.values()
         ]

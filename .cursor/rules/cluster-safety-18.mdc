@@ -1,38 +1,48 @@
 ---
-description: Cluster safety — nothing existing on a customer cluster (nodes, VMS container, switches, VMS objects) is ever changed; only files a run adds for testing are touched, and it removes them
+description: Cluster safety — core cluster files and objects are never changed; external validation tools may add, replace and remove their own resources; get owner approval before removing functionality
 alwaysApply: true
 ---
-# Cluster Safety (owner rule, 2026-12-16, zero exceptions)
+# Cluster Safety (owner rule, 2026-12-16; scope clarified 2026-12-17)
 
-Existing files on the cluster are never edited, overwritten, appended to, truncated, moved, renamed,
-re-owned, chmod'd or deleted. The only files a workflow may touch are ones it added for post-deployment
-testing in that run, and it removes them afterwards, including after a failure or cancel.
+Core cluster files and objects are never edited, overwritten, appended to, truncated, moved, renamed,
+re-owned, chmod'd or deleted. Core means anything that belongs to the cluster rather than to a validation
+tool: VAST software and its configuration, system files on nodes and switches, customer data, and VMS
+objects the customer or VAST created (views, users, policies, tenants, VIP pools, tokens).
 
-## Required for any command sent to a node, container or switch
-- Write only inside a folder the run created with `mktemp -d` (unique name), validate the path the remote
-  returned before using it, and remove that folder in a declared cleanup step (`CLEANUP_STEPS`,
+## Permitted: resources of external validation tools
+- External tools (vperfsanity and elbencho, vast_support_tools.py, vnetmap.py, vnetmap_lldp.py) may add,
+  replace and remove their own files, settings, logs and objects, including leftovers from earlier runs of
+  the same tool, as long as nothing core is affected. Examples the owner accepted on 2026-12-17:
+  - vperfsanity: removing earlier `vperfsanity` views, the `vperfsanity` view policy and user,
+    `/mnt/vperfsanity` and elbencho services, then creating and removing its own.
+  - Support Tools: replacing `/vast/data/vast_support_tools.py` (and its owner/mode); the tool appending to
+    and rotating its own `support-checks` log.
+- Log gathering: the log bundle workflow may remove `/tmp` resources used for staging and archiving logs
+  (for example `/tmp/vast_log_bundle`).
+- Anything a run adds for testing should still be removed by a declared cleanup step (`CLEANUP_STEPS`,
   `CLEANUP_REQUIRED_AFTER_STEP`) that also runs on failure and cancel.
-- Never write to a fixed path (`/tmp/vast_scripts/<tool>`, `/tmp/vast_log_bundle`, `/vast/data/*`,
-  `/vast/log/*`, `/userdata/*`, `/etc/*`, `~/logs`): any of them can already hold someone else's file.
-- No `rm -rf` on a path the run did not create; no `cp`, `mv`, `tee`, `>`/`>>`, `sed -i`, `chmod`, `chown`
-  or `wget -O` aimed at a path outside the run's folder.
-- Switches: read-only commands only (`show`, `nv show`, `net show`, `cat`). Never enter config mode or save.
-- VMS API: data collection is GET-only. Never delete or modify an object the run did not create; anything
-  a run creates (views, users, policies, tokens) is uniquely named for that run and removed by it.
-- Third-party tools (vnetmap.py, vnetmap_lldp.py, vast_support_tools.py, vperfsanity) count as our
-  commands. Read what they write for the exact invocation used; redirect those writes into the run's
-  folder, pin audited versions, and refuse unaudited ones. If a write cannot be redirected, the tool
-  does not run.
-- Where a pre-existing file sits next to the tool's work, fingerprint it read-only (`stat`, hash) before
-  and after, and fail loudly if it changed.
+
+## Never
+- Write to, remove or re-own a core path or object, even when a tool would do so by default; redirect or
+  refuse that write.
+- Switches: anything but read-only commands (`show`, `nv show`, `net show`, `cat`). Never enter config mode
+  or save.
+- VMS API: data collection is GET-only; only objects that belong to a validation tool may be created or
+  deleted.
 
 ## Owner-accepted as they are (2026-12-16, `docs/DECISIONS.md`)
-- vnetmap.py: its deploy to `/tmp/vast_scripts` and its `/vast/log/vnetmap-*.txt` output (not cluster files).
+- vnetmap.py: its deploy to `/tmp/vast_scripts` and its `/vast/log/vnetmap-*.txt` output.
 - The VMS API-token fallback in `authenticate()`.
 - SSH/sudo entries in system logs (unavoidable for any remote access).
 
+## Removing functionality needs owner approval first (2026-12-17)
+Before any code change that removes, disables or blocks existing functionality (a workflow, step, option,
+route or output), describe the change and get the owner's approval. Do not make the change first and ask
+afterwards.
+
 ## Enforcement
-- Blocked workflows live in `src/workflows/cluster_safety.py` and refuse every step until reworked.
-- Every workflow that runs remote commands has a guardrail test that records each command sent (mocked
-  SSH) and fails on writes outside the run's folder (see `tests/test_vnetmap_lldp_guardrails.py`).
-- Re-enabling a blocked workflow needs owner approval in the PR.
+- `src/workflows/cluster_safety.py` `BLOCKED_WORKFLOWS` hides a workflow, makes the server refuse it
+  (HTTP 403) and makes its steps refuse before any remote call. It is empty; adding or removing an entry
+  needs owner approval.
+- New or changed remote commands come with a test that records the commands sent (mocked SSH) and fails on
+  a write to a core path.

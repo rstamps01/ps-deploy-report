@@ -336,13 +336,11 @@ python3 src/main.py --dev-mode
 | Workflow | Steps | Description |
 |----------|-------|-------------|
 | **vnetmap** | 7 | Download and run vnetmap.py for network topology validation |
-| **VAST Support Tools** | 5 | Disabled (see below). Runs vast_support_tools.py for cluster diagnostics |
-| **vperfsanity** | 7 | Disabled (see below). Deploy, extract, prepare, run tests, collect results, upload, cleanup |
-| **VMS Log Bundle** | 5 | Disabled (see below). Discover log sizes, confirm collection, create and download bundle |
+| **VAST Support Tools** | 5 | Run vast_support_tools.py for cluster diagnostics |
+| **vperfsanity** | 7 | Deploy, extract, prepare (with cross-tenant view cleanup), run tests, collect results, upload, cleanup |
+| **VMS Log Bundle** | 5 | Discover log sizes, confirm collection, create and download bundle |
 | **Switch Configuration** | 3 | Extract switch config for backup/replacement; auto-detects Cumulus NVUE/NCLU and Mellanox switch types |
 | **Network Configuration** | 4 | Extract configure_network.py commands via gateway-proxied clush execution |
-
-VAST Support Tools, vperfsanity and VMS Log Bundle are disabled until they are reworked so that nothing existing on the cluster is edited, overwritten or removed (SAFE-1). They are hidden in the UI, the server refuses to start them (HTTP 403), and every step returns a "Blocked" result without contacting the cluster. Results from earlier runs can still be browsed.
 
 ### Features
 

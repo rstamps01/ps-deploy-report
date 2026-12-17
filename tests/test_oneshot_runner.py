@@ -6,8 +6,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch, PropertyMock
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 
@@ -187,7 +185,6 @@ class TestOneShotPrevalidation(unittest.TestCase):
         names = [r["name"] for r in results]
         self.assertIn("Internet Access", names)
 
-    @pytest.mark.usefixtures("cluster_writes_unblocked")
     def test_internet_failure_warns(self):
         """Internet access failure produces a warning, not a hard fail."""
         runner = self._make_runner(ops=["vperfsanity"])
@@ -253,7 +250,6 @@ class TestOneShotPrevalidation(unittest.TestCase):
         self.assertEqual(tool_check["status"], "warn")
         self.assertIn("15d", tool_check["message"])
 
-    @pytest.mark.usefixtures("cluster_writes_unblocked")
     def test_vperfsanity_duration_info(self):
         """Selecting vperfsanity adds an info-level duration notice."""
         runner = self._make_runner(ops=["vperfsanity"])

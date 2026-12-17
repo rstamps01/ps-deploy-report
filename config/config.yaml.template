@@ -254,13 +254,11 @@ advanced_operations:
     health_check: true
     run_vnetmap: true
 
-  # Default selections for Test Suite (One-Shot) operations.
-  # support_tool, log_bundle and vperfsanity are disabled until they are reworked so that
-  # nothing existing on the cluster is changed (SAFE-1); their defaults have no effect.
+  # Default selections for Test Suite (One-Shot) operations
   defaults:
     vnetmap: true
-    support_tool: false
-    log_bundle: false
+    support_tool: true
+    log_bundle: true
     switch_config: true
     network_config: true
     vperfsanity: false

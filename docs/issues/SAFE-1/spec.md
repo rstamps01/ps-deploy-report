@@ -1,4 +1,11 @@
-# SAFE-1: nothing existing on a cluster is ever changed
+# SAFE-1: core cluster files are never changed
+
+**Scope clarified by the owner (2026-12-17):** vperfsanity and vast_support_tools.py are external tools used
+before hand-off. Their own settings, files and objects may be added, replaced and removed, including resources
+from earlier runs of the same tool, provided nothing core to the cluster is affected. Log Bundle may remove
+`/tmp` resources in line with log gathering. Under that scope the three workflows below are acceptable and
+were re-enabled; the guard in `src/workflows/cluster_safety.py` stays with no entries. The audit below is
+kept as the record of what each workflow touches.
 
 **Owner rule (2026-12-16, zero exceptions):** no existing file on the cluster is ever edited or
 overwritten. The only files a workflow may touch are the ones it adds for post-deployment testing, and it
@@ -10,7 +17,7 @@ Read-only audit of every command, upload and API call the app sends to nodes, th
 and the VMS API, plus the third-party tools it runs, for the exact invocations used. Nothing was run
 against a cluster.
 
-### Violations: existing files or objects are changed (blocked by this PR)
+### Tool-owned changes (blocked 2026-12-16, accepted and re-enabled 2026-12-17)
 
 | Workflow | What it changes | Where |
 | --- | --- | --- |
@@ -43,6 +50,6 @@ rejects non-GET). No workflow enters switch config mode or saves switch config. 
 
 ## Acceptance
 
-- Blocked workflows refuse every step and send nothing to the cluster (`tests/test_cluster_safety.py`).
-- Each reworked workflow (handoff) gets a guardrail test that records every command sent and fails on any
-  write outside its per-run folder, plus a cleanup-on-failure/cancel test; re-enabling needs owner approval.
+- A blocked workflow is hidden, refused by the server and sends nothing to the cluster, including One-Shot
+  pre-validation probes (`tests/test_cluster_safety.py`, which blocks workflows for the test only).
+- No workflow is blocked; vperfsanity, Support Tools and Log Bundle behave as in v1.6.2.

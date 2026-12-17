@@ -13,6 +13,11 @@ Append-only decision log (ADR-lite) **and** working-memory ledger for the agenti
 
 ## Decisions (newest first)
 
+### 2026-12-17 — SAFE-1 scope clarified; vperfsanity, Support Tools and Log Bundle re-enabled
+- **Clarification (owner):** vperfsanity and vast_support_tools.py are external tools used before hand-off. Their own settings, files and objects may be added, replaced and removed, including resources from earlier runs of the same tool, provided nothing core to the cluster is affected. Log Bundle may remove `/tmp` resources in line with log gathering.
+- **Action:** the three workflows return to their v1.6.2 behavior; `BLOCKED_WORKFLOWS` is empty but the guard stays (hidden in listings, HTTP 403 at the start routes, steps refused before any remote call). `cluster-safety-18` now protects core cluster files and objects. The per-run-folder reworks in the SAFE-1 handoff are no longer required.
+- **Standing instruction:** before any code change that removes, disables or blocks existing functionality, describe it and get owner approval first. **Approver:** user (2026-12-17).
+
 ### 2026-12-16 — Cluster safety: nothing existing on a cluster is ever changed (SAFE-1)
 - **Rule (owner, zero exceptions):** no existing file on the cluster is ever edited or overwritten; only files added for post-deployment testing are touched, and they are removed afterwards. Codified as always-applied rule `cluster-safety-18` (an exception to PIPE-T1's three always-on files, because it must hold in every session).
 - **Action:** audit found violations in vperfsanity, Support Tools and Log Bundle (shipped since at least v1.6.2); all three are blocked until reworked. NET-7's `switch_mapping.json` backup/restore is replaced by redirecting the tool's writes into a per-run folder; the open "failed restore" question is moot.

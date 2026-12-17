@@ -1,4 +1,7 @@
-"""SAFE-1: workflows that change existing cluster files or objects are blocked and send nothing."""
+"""SAFE-1: a blocked workflow is hidden, refused by the server and sends nothing to the cluster.
+
+No workflow is blocked today (owner, 2026-12-17); the guard is exercised by blocking the three
+workflows that drive external tools for the duration of a test."""
 
 import socket
 import sys
@@ -41,6 +44,13 @@ def _refuser(contacts: List[str], name: str) -> Callable[..., None]:
 
 
 @pytest.fixture
+def blocked():
+    """Block the three tool workflows for one test."""
+    with patch.dict(BLOCKED_WORKFLOWS, {wf_id: f"test reason for {wf_id}" for wf_id in BLOCKED}):
+        yield
+
+
+@pytest.fixture
 def cluster_contacts():
     """Records (and refuses) every socket connect, subprocess, remote command and API login."""
     contacts: List[str] = []
@@ -58,26 +68,35 @@ def cluster_contacts():
         yield contacts
 
 
-def test_blocked_set_is_exactly_the_audited_violations():
-    assert sorted(BLOCKED_WORKFLOWS) == sorted(BLOCKED)
+def test_no_workflow_is_blocked():
+    assert BLOCKED_WORKFLOWS == {}
 
 
-def test_message_names_the_change_and_the_rule():
+@pytest.mark.parametrize("workflow_id", BLOCKED)
+def test_tool_workflows_are_enabled(workflow_id, client):
+    listed = {w["id"]: w for w in client.get("/advanced-ops/workflows").get_json()["workflows"]}
+    assert listed[workflow_id]["enabled"] is True
+    assert {w["id"]: w for w in WorkflowRegistry.list_all()}[workflow_id]["enabled"] is True
+
+
+@pytest.mark.usefixtures("blocked")
+def test_message_names_the_reason_and_the_rule():
     msg = blocked_message("support_tool")
-    assert "/vast/data/vast_support_tools.py" in msg
-    assert "nothing existing on the cluster is changed" in msg
+    assert "test reason for support_tool" in msg
+    assert "no core cluster file or object is changed" in msg
 
 
 def test_cluster_safety_rule_is_always_applied():
     rule = (ROOT / ".cursor" / "rules" / "cluster-safety-18.mdc").read_text()
     assert "alwaysApply: true" in rule
-    assert "never edited, overwritten" in rule
+    assert "Core cluster files and objects are never" in rule
 
 
 # -- Workflow steps ------------------------------------------------------------
 
 
 @pytest.mark.parametrize("workflow_id", BLOCKED)
+@pytest.mark.usefixtures("blocked")
 def test_every_step_is_refused_without_contacting_the_cluster(workflow_id, cluster_contacts):
     wf = WorkflowRegistry.get(workflow_id)
     wf.set_credentials(dict(CREDS))
@@ -108,6 +127,7 @@ def client():
     return create_flask_app(config={"DEVELOPER_MODE": True}).test_client()
 
 
+@pytest.mark.usefixtures("blocked")
 def test_workflows_endpoint_lists_blocked_as_disabled(client):
     listed = {w["id"]: w for w in client.get("/advanced-ops/workflows").get_json()["workflows"]}
     for workflow_id in BLOCKED:
@@ -115,19 +135,11 @@ def test_workflows_endpoint_lists_blocked_as_disabled(client):
     assert listed["switch_config"]["enabled"] is True
 
 
-def test_fallback_definitions_are_disabled():
-    from advanced_ops import AdvancedOpsManager
-
-    manager = AdvancedOpsManager()
-    manager._register_fallback_workflows()
-    for workflow_id in BLOCKED:
-        assert manager.get_workflow(workflow_id)["enabled"] is False
-
-
 # -- Advanced Ops --------------------------------------------------------------
 
 
 @pytest.mark.parametrize("workflow_id", BLOCKED)
+@pytest.mark.usefixtures("blocked")
 def test_advanced_ops_start_route_returns_403(workflow_id, client, cluster_contacts):
     resp = client.post("/advanced-ops/start", data={"workflow_id": workflow_id, **CREDS})
     assert resp.status_code == 403
@@ -138,6 +150,7 @@ def test_advanced_ops_start_route_returns_403(workflow_id, client, cluster_conta
 
 
 @pytest.mark.parametrize("workflow_id", BLOCKED)
+@pytest.mark.usefixtures("blocked")
 def test_advanced_ops_manager_refuses_blocked_workflow(workflow_id, cluster_contacts):
     from advanced_ops import AdvancedOpsManager
 
@@ -147,6 +160,7 @@ def test_advanced_ops_manager_refuses_blocked_workflow(workflow_id, cluster_cont
     assert cluster_contacts == []
 
 
+@pytest.mark.usefixtures("blocked")
 def test_advanced_ops_step_of_blocked_workflow_is_skipped_before_identity_lookup(
     cluster_contacts,
 ):
@@ -166,6 +180,7 @@ def test_advanced_ops_step_of_blocked_workflow_is_skipped_before_identity_lookup
 
 
 @pytest.mark.parametrize("route", ["/advanced-ops/oneshot/validate", "/advanced-ops/oneshot/start"])
+@pytest.mark.usefixtures("blocked")
 def test_oneshot_routes_return_403_before_building_a_runner(route, client, cluster_contacts):
     with patch("oneshot_runner.OneShotRunner", _refuser(cluster_contacts, "runner")):
         resp = client.post(route, json={"selected_ops": ["switch_config", "log_bundle"], **CREDS})
@@ -180,6 +195,7 @@ def _runner(ops):
     return OneShotRunner(selected_ops=ops, credentials=dict(CREDS), include_health=False)
 
 
+@pytest.mark.usefixtures("blocked")
 def test_oneshot_runner_drops_blocked_ops_and_records_the_reason():
     runner = _runner(["switch_config", *BLOCKED])
     assert runner._selected_ops == ["switch_config"]
@@ -189,6 +205,7 @@ def test_oneshot_runner_drops_blocked_ops_and_records_the_reason():
     assert details["support_tools"] == blocked_message("support_tool")
 
 
+@pytest.mark.usefixtures("blocked")
 def test_oneshot_prevalidation_sends_no_probe_for_blocked_ops(cluster_contacts):
     runner = _runner(list(BLOCKED))
     with (
@@ -202,6 +219,7 @@ def test_oneshot_prevalidation_sends_no_probe_for_blocked_ops(cluster_contacts):
     assert cluster_contacts == []
 
 
+@pytest.mark.usefixtures("blocked")
 def test_oneshot_run_all_never_runs_a_blocked_workflow(cluster_contacts):
     runner = _runner(["switch_config", *BLOCKED])
     requested = []
@@ -230,6 +248,7 @@ def test_oneshot_run_all_never_runs_a_blocked_workflow(cluster_contacts):
     assert cluster_contacts == []
 
 
+@pytest.mark.usefixtures("blocked")
 def test_oneshot_records_a_blocked_step_result_as_skipped_not_failed(cluster_contacts):
     with patch.dict(BLOCKED_WORKFLOWS, clear=True):
         runner = _runner(["log_bundle"])

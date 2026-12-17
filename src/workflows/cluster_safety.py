@@ -1,30 +1,22 @@
-"""Cluster safety: workflows blocked because they change existing files or objects on the cluster.
+"""Cluster safety: workflows blocked because they would change core cluster files or objects.
 
-Owner rule (2026-12-16, SAFE-1): no existing file on the cluster is ever edited, overwritten,
-moved or removed. Only files a workflow adds for testing may be touched, and it removes them
-afterwards. A workflow listed here refuses every step until it is reworked to follow that rule.
+Owner rule (SAFE-1, clarified 2026-12-17): core cluster files and objects are never changed.
+Resources that belong to an external validation tool (vperfsanity, vast_support_tools.py, ...),
+including leftovers from that tool's earlier runs, and the /tmp staging a workflow uses may be
+added, replaced and removed. A workflow listed here is hidden, refused by the server and refuses
+every step. Adding or removing an entry needs owner approval.
 """
 
 from typing import Any, Dict, Iterable, List
 
-BLOCKED_WORKFLOWS: Dict[str, str] = {
-    "vperfsanity": (
-        "before creating anything it deletes existing 'vperfsanity' views in every tenant and the "
-        "'vperfsanity' view policy and user, force-unmounts /mnt/vperfsanity and stops elbencho"
-    ),
-    "support_tool": (
-        "it overwrites and re-owns /vast/data/vast_support_tools.py, and the tool appends to and "
-        "rotates the existing /vast/data/support-checks/support-checks.log"
-    ),
-    "log_bundle": "it runs 'sudo rm -rf' on the fixed path /tmp/vast_log_bundle before staging logs",
-}
+BLOCKED_WORKFLOWS: Dict[str, str] = {}
 
 
 def blocked_message(workflow_id: str) -> str:
     """Operator-facing reason a workflow is blocked."""
     return (
-        f"Blocked: this workflow changes existing files or objects on the cluster ({BLOCKED_WORKFLOWS[workflow_id]}). "
-        "It stays disabled until it is reworked so that nothing existing on the cluster is changed (SAFE-1)."
+        f"Blocked: this workflow would change core cluster files or objects ({BLOCKED_WORKFLOWS[workflow_id]}). "
+        "It stays disabled until it is reworked so that no core cluster file or object is changed (SAFE-1)."
     )
 
 

@@ -75,9 +75,7 @@ These validations require user-initiated workflows via **Advanced Operations** (
 
 **Confluence Procedure:** Run vast_support_tools.py for system diagnostics
 
-**Advanced Ops Workflow:** `support_tool` (5 steps). **Disabled (SAFE-1):** it overwrites the existing
-`/vast/data/vast_support_tools.py` and appends to the existing support-checks log. Run the procedure
-manually until the workflow is reworked.
+**Advanced Ops Workflow:** `support_tool` (5 steps)
 
 1. Download script to the CNode, beside the VMS container wrapper (on EBox clusters, `/vast/data/C-*/vms.sh`)
 2. Set permissions
@@ -89,8 +87,7 @@ manually until the workflow is reworked.
 
 **Confluence Procedure:** Run performance sanity tests
 
-**Advanced Ops Workflow:** `vperfsanity` (7 steps). **Disabled (SAFE-1):** it deletes existing `vperfsanity`
-views, policy and user before creating its own. Run the procedure manually until the workflow is reworked.
+**Advanced Ops Workflow:** `vperfsanity` (7 steps)
 
 1. Deploy
 2. Extract
@@ -104,8 +101,7 @@ views, policy and user before creating its own. Run the procedure manually until
 
 **Confluence Procedure:** Collect VMS logs for support
 
-**Advanced Ops Workflow:** `log_bundle` (5 steps). **Disabled (SAFE-1):** it removes a fixed `/tmp` path
-before staging. Collect logs manually until the workflow is reworked.
+**Advanced Ops Workflow:** `log_bundle` (5 steps)
 
 1. Discover log sizes
 2. Confirm collection (based on size)
@@ -175,7 +171,7 @@ The **Reporter** page is the primary web interface for standard users (report ge
 2. **Run Health Check (Tier 3 — Switch SSH)** — Enable Port Mapping with SSH credentials
 3. **Review PDF Report** — Check Health Check Results section
 4. **Address Failures** — Follow remediation report guidance
-5. **Run Advanced Operations** — Execute the vnetmap, switch config and network config workflows
+5. **Run Advanced Operations** — Execute vnetmap, support tools workflows
 6. **Download Results Bundle** — Create validation package
 7. **Complete Manual Checks** — VIP failover, password changes
 
@@ -210,9 +206,9 @@ The **Reporter** page is the primary web interface for standard users (report ge
 | | Call Home | API Check | Health Check |
 | | Rack Layout | API Check | Health Check |
 | | Switches | API Check | Health Check |
-| **Performance** | vperfsanity | Manual | vperfsanity workflow disabled (SAFE-1) |
-| **Diagnostics** | Support Tools | Manual | support_tool workflow disabled (SAFE-1) |
-| | Log Bundle | Manual | log_bundle workflow disabled (SAFE-1) |
+| **Performance** | vperfsanity | Advanced Ops | vperfsanity workflow |
+| **Diagnostics** | Support Tools | Advanced Ops | support_tool workflow |
+| | Log Bundle | Advanced Ops | log_bundle workflow |
 | **Documentation** | Config Backup | Advanced Ops | switch_config, network_config |
 | **Handoff** | VIP Failover | Manual | Reminder |
 | | Passwords | Manual | Reminder |
@@ -229,7 +225,7 @@ For comprehensive post-install validation in a single pass, use **One-Shot Mode*
 4. Run **Pre-Validation** to verify credentials, connectivity, and tool readiness
 5. Click **Start One-Shot** to execute:
    - Health Checks (Tier 1 + Tier 3)
-   - All selected operations (vnetmap, switch config, network config; support tools, vperfsanity and log bundle are disabled under SAFE-1)
+   - All selected operations (vnetmap, support tools, vperfsanity, log bundle, switch config, network config)
    - As-Built Report generation
    - Automatic bundling of all results
 6. Download the bundle for handoff documentation

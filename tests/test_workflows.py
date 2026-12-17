@@ -801,7 +801,6 @@ class TestVperfsanityCrossTenantCleanup:
 # ===================================================================
 
 
-@pytest.mark.usefixtures("cluster_writes_unblocked")
 class TestVperfsanityStepExecution:
     """Tests for vperfsanity workflow step execution."""
 
@@ -1009,7 +1008,6 @@ class TestNetworkConfigStepExecution:
 # ===================================================================
 
 
-@pytest.mark.usefixtures("cluster_writes_unblocked")
 class TestSupportToolStepExecution:
     """Tests for support tool workflow step execution."""
 
@@ -1039,7 +1037,6 @@ class TestSupportToolStepExecution:
 # ===================================================================
 
 
-@pytest.mark.usefixtures("cluster_writes_unblocked")
 class TestLogBundleStepExecution:
     """Tests for log bundle workflow step execution."""
 
@@ -2535,7 +2532,7 @@ class TestWorkflowTeleportSSHRouting:
         assert wf._ssh_host() == "10.6.160.5"
         assert wf._ssh_port() == 22
 
-    def test_log_bundle_run_step_sets_ssh_port(self, mock_ssh, cluster_writes_unblocked):
+    def test_log_bundle_run_step_sets_ssh_port(self, mock_ssh):
         wf = WorkflowRegistry.get("log_bundle")
         wf.set_credentials(
             {

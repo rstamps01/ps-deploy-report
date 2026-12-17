@@ -51,7 +51,8 @@ Instructions: user > `AGENTS.md` > `.cursor/rules/*` > skills > defaults. Code a
 
 ## Repo-specific
 
-- **Cluster safety (non-negotiable, `cluster-safety-18`):** nothing existing on a cluster is ever edited, overwritten or removed; only files a run adds for testing, removed afterwards.
+- **Cluster safety (non-negotiable, `cluster-safety-18`):** core cluster files and objects are never changed; external validation tools (vperfsanity, Support Tools, vnetmap) may add, replace and remove their own resources, and log gathering may clear its `/tmp` staging.
+- **Removing functionality:** get owner approval before any code change that removes, disables or blocks existing functionality.
 - **Product:** asbuilt-reporter — a Flask app that connects to a VAST cluster (API + SSH/Teleport/Tech-Port), extracts configuration, and renders PDF/JSON as-built reports plus post-install validation workflows.
 - **Layers (`architecture-03`):** `api_handler` → `data_extractor` → `report_builder`; `health_checker` and `oneshot_runner` orchestrate; workflows under `src/workflows/`.
 - **Release build:** tag `vX.Y.Z` → `.github/workflows/build-release.yml` builds the macOS `.dmg` (arm64, x64) and Windows `.zip` from the tagged commit.

@@ -76,7 +76,7 @@ class SupportToolWorkflow:
 
     name = "VAST Support Tools"
     description = "Run vast_support_tools.py for cluster diagnostics"
-    enabled = "support_tool" not in BLOCKED_WORKFLOWS
+    enabled = True
     min_vast_version = "5.0"
 
     SCRIPT_URL = (
