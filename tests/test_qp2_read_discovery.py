@@ -271,5 +271,75 @@ class TestBundlerSegmentedCollection:
         assert "network_config" in collected
 
 
+class TestBundlerWritesPerClusterFolder:
+    """TP-4: a bundle must land in its cluster's folder, or the Results page
+    lists every Tech Port cluster's bundles together under Unassigned."""
+
+    def test_bundle_lands_in_resolved_cluster_folder(self, tmp_path):
+        """REGRESSION (TP-4): the default bundler wrote every bundle to the flat
+        ``output/bundles/``, so a ``cluster_key`` filter listed none of them."""
+        _make_legacy_tree(tmp_path)
+        lax = _make_cluster_tree(tmp_path, "lax01__P1", TECH_PORT_IP, "lax01", "20260301_120000", psnt="P1")
+        _make_cluster_tree(tmp_path, "nyc02__P2", TECH_PORT_IP, "nyc02", "20260202_100000", psnt="P2")
+
+        bundler = ResultBundler()
+        bundler.set_metadata("lax01", TECH_PORT_IP, "5.3.0")
+        bundler.collect_results(cluster_ip=TECH_PORT_IP)
+        bundle = bundler.create_bundle()
+
+        assert bundle.parent == lax.bundles
+        assert bundler.cluster_key == "lax01__P1"
+        scanner = ResultScanner()
+        assert [e["filename"] for e in scanner.scan_all(cluster_key="lax01__P1")["bundles"]] == [bundle.name]
+        assert scanner.scan_all(cluster_key="nyc02__P2")["bundles"] == []
+        assert scanner.scan_all(cluster_key="__unassigned__")["bundles"] == []
+
+    def test_explicit_cluster_key_selects_folder(self, tmp_path):
+        """The run's resolved key wins when the metadata name matches no marker
+        (for example when only the Tech Port IP is known as the name)."""
+        _make_legacy_tree(tmp_path)
+        _make_cluster_tree(tmp_path, "lax01__P1", TECH_PORT_IP, "lax01", "20260301_120000", psnt="P1")
+        nyc = _make_cluster_tree(tmp_path, "nyc02__P2", TECH_PORT_IP, "nyc02", "20260202_100000", psnt="P2")
+
+        bundler = ResultBundler()
+        bundler.set_metadata(TECH_PORT_IP, TECH_PORT_IP, "5.3.0")
+        collected = bundler.collect_results(cluster_ip=TECH_PORT_IP, cluster_key="nyc02__P2")
+
+        assert collected
+        assert all("nyc02__P2" in str(p) for p in collected.values())
+        assert bundler.create_bundle().parent == nyc.bundles
+
+    def test_unknown_cluster_key_falls_back_to_identity(self, tmp_path):
+        _make_legacy_tree(tmp_path)
+        lax = _make_cluster_tree(tmp_path, "lax01__P1", TECH_PORT_IP, "lax01", "20260301_120000", psnt="P1")
+
+        bundler = ResultBundler()
+        bundler.set_metadata("lax01", TECH_PORT_IP, "5.3.0")
+        bundler.collect_results(cluster_ip=TECH_PORT_IP, cluster_key="../lax01__P1")
+
+        assert bundler.cluster_key == "lax01__P1"
+        assert bundler.create_bundle().parent == lax.bundles
+
+    def test_unresolved_cluster_keeps_flat_folder(self, tmp_path):
+        _make_legacy_tree(tmp_path)
+        (tmp_path / "output" / "scripts" / f"vperfsanity_results_{CLUSTER_A}_20260101_120000.txt").write_text("x")
+
+        bundler = ResultBundler()
+        bundler.collect_results(cluster_ip=CLUSTER_A)
+
+        assert bundler.cluster_key is None
+        assert bundler.create_bundle().parent == tmp_path / "output" / "bundles"
+
+    def test_explicit_output_dir_is_kept(self, tmp_path):
+        _make_legacy_tree(tmp_path)
+        _make_cluster_tree(tmp_path, "lax01__P1", TECH_PORT_IP, "lax01", "20260301_120000", psnt="P1")
+
+        bundler = ResultBundler(output_dir=tmp_path / "elsewhere")
+        bundler.set_metadata("lax01", TECH_PORT_IP, "5.3.0")
+        bundler.collect_results(cluster_ip=TECH_PORT_IP)
+
+        assert bundler.create_bundle().parent == tmp_path / "elsewhere"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

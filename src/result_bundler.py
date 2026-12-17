@@ -80,11 +80,17 @@ class ResultBundler:
         include_prior_vperfsanity: bool = True,
         include_prior_vnetmap: bool = True,
     ):
+        # Without an explicit ``output_dir`` the bundle follows the cluster
+        # folder ``collect_results`` resolves (TP-4), and only falls back to the
+        # legacy flat folder when no cluster folder is identified.
+        self._explicit_output_dir = output_dir is not None
         if output_dir is None:
             from utils import get_data_dir
 
             output_dir = get_data_dir() / "output" / "bundles"
         self._output_dir = output_dir
+        self._default_output_dir = output_dir
+        self._cluster_key: Optional[str] = None
         self._output_callback = output_callback
         self._collected_files: Dict[str, Path] = {}
         self._stale_files: Dict[str, Path] = {}
@@ -219,6 +225,25 @@ class ResultBundler:
                 return Path(ip_hits[0])
         return None
 
+    @staticmethod
+    def _cluster_root_for_key(data_dir: Path, cluster_key: Optional[str]) -> Optional[Path]:
+        """Return the ``clusters/<cluster_key>/`` root if that folder exists.
+
+        Matched by equality against the enumerated folders, so a key that is
+        not an existing folder name (including traversal) resolves to ``None``.
+        """
+        if not cluster_key:
+            return None
+        for root in iter_cluster_roots(data_dir):
+            if root.name == cluster_key:
+                return Path(root)
+        return None
+
+    @property
+    def cluster_key(self) -> Optional[str]:
+        """The ``clusters/<key>/`` folder the last ``collect_results`` used, if any."""
+        return self._cluster_key
+
     # ------------------------------------------------------------------
     # Cluster-identity helpers  (delegates to result_scanner functions)
     # ------------------------------------------------------------------
@@ -327,8 +352,13 @@ class ResultBundler:
         since: Optional[datetime] = None,
         operation_status: Optional[Dict[str, str]] = None,
         operation_details: Optional[Dict[str, str]] = None,
+        cluster_key: Optional[str] = None,
     ) -> Dict[str, Path]:
         """Collect validation result files scoped to *cluster_ip*.
+
+        *cluster_key* is the run's resolved ``clusters/<key>/`` folder. When it
+        names an existing folder it is used directly; otherwise the folder is
+        resolved from the metadata identity as before.
 
         For each category the most recent matching file is selected.
         When *cluster_ip* is ``None`` the latest file regardless of cluster
@@ -376,22 +406,29 @@ class ResultBundler:
         # embedded tech-port IPs would otherwise fail to match. Fall back to
         # legacy-flat matching only when no per-cluster folder is identified
         # (pure-legacy install, or an IP that can't be disambiguated).
-        seg_root = self._find_cluster_root(
-            data_dir,
-            cluster_ip,
-            name=(self._metadata.get("cluster_name") or None),
-            psnt=(self._metadata.get("psnt") or None),
-            guid=(self._metadata.get("guid") or None),
-        )
+        seg_root = self._cluster_root_for_key(data_dir, cluster_key)
+        if seg_root is None:
+            seg_root = self._find_cluster_root(
+                data_dir,
+                cluster_ip,
+                name=(self._metadata.get("cluster_name") or None),
+                psnt=(self._metadata.get("psnt") or None),
+                guid=(self._metadata.get("guid") or None),
+            )
+        self._cluster_key = seg_root.name if seg_root is not None else None
         if seg_root is not None:
             cp = cluster_paths(data_dir, seg_root.name)
             results_dir = cp.output
             reports_dir = cp.reports
             match_ip: Optional[str] = None
+            if not self._explicit_output_dir:
+                self._output_dir = cp.bundles
             self.emit("info", f"Using per-cluster folder for {cluster_ip or 'cluster'}: {seg_root.name}")
         else:
             reports_dir = get_data_dir() / "reports"
             match_ip = cluster_ip
+            if not self._explicit_output_dir:
+                self._output_dir = self._default_output_dir
 
         collected: Dict[str, Path] = {}
         stale: Dict[str, Path] = {}
