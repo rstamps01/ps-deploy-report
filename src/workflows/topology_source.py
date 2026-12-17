@@ -50,23 +50,26 @@ def select_topology_source(
 ) -> Optional[str]:
     """Decide which port-map workflow to run next.
 
-    ``vnetmap_outcome`` is ``None`` before vnetmap runs; afterwards it is the vnetmap
-    "Run vnetmap.py" step result, whose ``switch_auth_failed_all`` is True only when the
-    login failed on every switch.
+    ``vnetmap_outcome`` is ``None`` before vnetmap runs; afterwards it is
+    :func:`port_map_outcome` of the vnetmap step results: the "Run vnetmap.py" result, whose
+    ``switch_auth_failed_all`` is True only when the login failed on every switch, or a skip
+    marked ``skipped_before_switch_login`` (no switches in VMS on Ethernet, or a node
+    network config problem).
 
     Truth table (``-`` = any value):
 
-    ========= ================ ============================== =========
-    requested has_switch_creds vnetmap_outcome                 result
-    ========= ================ ============================== =========
-    vnetmap   -                None                            vnetmap
-    vnetmap   -                any dict (never auto-switches)  None
-    lldp      -                -                               lldp
-    auto      True             None                            vnetmap
-    auto      False            None                            lldp
-    auto      -                switch_auth_failed_all True     lldp
-    auto      -                switch_auth_failed_all False    None
-    ========= ================ ============================== =========
+    ========= ================ =================================== =========
+    requested has_switch_creds vnetmap_outcome                      result
+    ========= ================ =================================== =========
+    vnetmap   -                None                                 vnetmap
+    vnetmap   -                any dict (never auto-switches)       None
+    lldp      -                -                                    lldp
+    auto      True             None                                 vnetmap
+    auto      False            None                                 lldp
+    auto      -                switch_auth_failed_all True          lldp
+    auto      -                skipped_before_switch_login True     lldp
+    auto      -                neither flag True                    None
+    ========= ================ =================================== =========
 
     ``auto`` never switches when any switch login worked: the vnetmap result stands, even
     when the run failed for another reason. Empty or unknown ``requested`` values are
@@ -90,9 +93,37 @@ def select_topology_source(
             return SOURCE_VNETMAP
         return SOURCE_LLDP
 
-    if source == SOURCE_AUTO and vnetmap_outcome.get("switch_auth_failed_all") is True:
+    if source == SOURCE_AUTO and (
+        vnetmap_outcome.get("switch_auth_failed_all") is True
+        or vnetmap_outcome.get("skipped_before_switch_login") is True
+    ):
         return SOURCE_LLDP
     return None
+
+
+def port_map_outcome(step_results: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    """The vnetmap result that decides an Auto fallback to LLDP.
+
+    Args:
+        step_results: vnetmap step results by step id (steps that did not run are absent).
+
+    Returns:
+        The "Run vnetmap.py" (step 4) result when it ran, else a result marked
+        ``skipped_before_switch_login``, else an empty dict.
+    """
+    if 4 in step_results:
+        return dict(step_results[4])
+    for result in step_results.values():
+        if result.get("skipped_before_switch_login") is True:
+            return dict(result)
+    return {}
+
+
+def lldp_fallback_reason(vnetmap_outcome: Dict[str, Any]) -> str:
+    """Why Auto moved to LLDP, for the run output and the bundle summary."""
+    if vnetmap_outcome.get("skipped_before_switch_login") is True:
+        return f"vnetmap skipped before any switch login ({vnetmap_outcome.get('message') or 'no reason given'})"
+    return "switch login failed on every switch"
 
 
 def _output_sort_key(path: Path) -> Tuple[str, float]:

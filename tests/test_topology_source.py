@@ -8,12 +8,23 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from workflows.topology_source import normalize_topology_source, select_topology_source  # noqa: E402
+from workflows.topology_source import (  # noqa: E402
+    lldp_fallback_reason,
+    normalize_topology_source,
+    port_map_outcome,
+    select_topology_source,
+)
 from workflows.vnetmap_workflow import VnetmapWorkflow  # noqa: E402
 
 ALL_FAILED = {"success": False, "switch_auth_failed_all": True}
 PARTIAL_AUTH = {"success": False, "switch_auth_failed_all": False}
 VNETMAP_OK = {"success": True, "switch_auth_failed_all": False}
+SKIPPED_BEFORE_LOGIN = {
+    "success": False,
+    "skipped": True,
+    "skipped_before_switch_login": True,
+    "message": "No switches registered in VMS; vnetmap needs switch IPs on Ethernet clusters",
+}
 
 
 class TestSelectTopologySource:
@@ -27,6 +38,9 @@ class TestSelectTopologySource:
             ("auto", True, PARTIAL_AUTH, None),
             ("auto", True, VNETMAP_OK, None),
             ("auto", True, {"success": False}, None),
+            ("auto", True, SKIPPED_BEFORE_LOGIN, "lldp"),
+            ("auto", True, {"success": False, "skipped": True, "message": "other skip"}, None),
+            ("vnetmap", True, SKIPPED_BEFORE_LOGIN, None),
             ("vnetmap", True, None, "vnetmap"),
             ("vnetmap", False, None, "vnetmap"),
             ("vnetmap", True, ALL_FAILED, None),
@@ -58,6 +72,27 @@ class TestSelectTopologySource:
 
     def test_truthy_non_bool_flag_does_not_switch(self):
         assert select_topology_source("auto", True, {"switch_auth_failed_all": "yes"}) is None
+        assert select_topology_source("auto", True, {"skipped_before_switch_login": "yes"}) is None
+
+
+class TestPortMapOutcome:
+    def test_run_vnetmap_step_wins(self):
+        steps = {1: {"success": True}, 2: {"success": True}, 3: {"success": True}, 4: ALL_FAILED}
+        assert port_map_outcome(steps) == ALL_FAILED
+
+    def test_skip_before_switch_login(self):
+        assert port_map_outcome({1: {"success": True}, 2: SKIPPED_BEFORE_LOGIN}) == SKIPPED_BEFORE_LOGIN
+
+    def test_other_stops_give_no_outcome(self):
+        assert port_map_outcome({}) == {}
+        assert port_map_outcome({1: {"success": False, "message": "deploy failed"}}) == {}
+
+    def test_fallback_reasons(self):
+        assert lldp_fallback_reason(ALL_FAILED) == "switch login failed on every switch"
+        assert lldp_fallback_reason(SKIPPED_BEFORE_LOGIN) == (
+            "vnetmap skipped before any switch login (No switches registered in VMS; vnetmap needs switch IPs "
+            "on Ethernet clusters)"
+        )
 
 
 SWITCHES = ["192.0.2.101", "192.0.2.102"]

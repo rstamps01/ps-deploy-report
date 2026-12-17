@@ -32,10 +32,10 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
   security-review found no blockers; fixed in `afb9ce9` (tool output can only make the guard fail; the
   not-audited error names the refused version; developer-mode One-Shot sends the configured source).
   Watch CI (the hung-tool `timeout` test runs only on Linux) and the manual UI check for the source select.
-- **Owner decision (open, bugbot):** Auto falls back to LLDP only after every switch login fails (confirmed
-  2026-12-16). When vnetmap skips before any login (Ethernet with no switches in VMS, or a node network config
-  problem), Auto ends with no port map; autofill fills the switch password, so Auto almost always tries vnetmap
-  first. Option: also fall back when vnetmap skipped without attempting a login.
+- **Owner decision 2026-12-17 (bugbot):** Auto also falls back to LLDP when vnetmap skips before any switch
+  login (Ethernet with no switches in VMS, or a node network config vnetmap can't parse). vnetmap step 2 sets
+  `skipped_before_switch_login`; `topology_source.port_map_outcome` picks the outcome for the Reporter job and
+  One-Shot, and `lldp_fallback_reason` words the log line. The vnetmap source still never falls back.
 - **Owner decision 2026-12-17 (done in `da6fca2`):** when the downloaded tool is not audited, step 1 deploys the
   audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
   `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.

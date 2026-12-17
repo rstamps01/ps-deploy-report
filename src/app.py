@@ -2853,12 +2853,15 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
             has_health and params.get("enable_port_mapping", False) and params.get("switch_password", "")
         )
         # NET-7: the operator picks vnetmap (switch login), LLDP from the nodes, or Auto,
-        # which falls back to LLDP only when the login fails on every switch. Decided
+        # which falls back to LLDP when the login fails on every switch or vnetmap skips
+        # before any switch login. Decided
         # before the pre-probe so an LLDP run never probes switches for vnetmap.
         from workflows.topology_source import (
             SOURCE_LLDP,
             SOURCE_VNETMAP,
+            lldp_fallback_reason,
             normalize_topology_source,
+            port_map_outcome,
             select_topology_source,
         )
 
@@ -2884,7 +2887,7 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
         vnetmap_outcome: Optional[Dict[str, Any]] = None
         produced_port_map_source: Optional[str] = None
         if has_vnetmap and next_port_map_source == SOURCE_VNETMAP:
-            vnetmap_outcome = {}
+            vnetmap_steps: Dict[int, Dict[str, Any]] = {}
             _check_cancel(app)
             _update_progress(app, "JOB_PROGRESS", "vnetmap", phase_start["vnetmap"], "Running Vnetmap workflow...")
             job_logger.info("Starting Vnetmap workflow (6 steps)...")
@@ -2948,8 +2951,7 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
                     for step_id in range(1, 7):
                         _check_cancel(app)
                         step_result = vnetmap_wf.run_step(step_id)
-                        if step_id == 4:
-                            vnetmap_outcome = step_result
+                        vnetmap_steps[step_id] = step_result
                         if step_result.get("skipped"):
                             job_logger.info("Vnetmap skipped: %s", step_result.get("message"))
                             break
@@ -2966,10 +2968,12 @@ def _run_report_job(app: Flask, params: Dict[str, Any]) -> None:
             except Exception as vn_exc:
                 job_logger.warning("Vnetmap workflow failed (%s) — continuing with existing data", vn_exc)
 
+            vnetmap_outcome = port_map_outcome(vnetmap_steps)
             next_port_map_source = select_topology_source(port_map_source, has_switch_creds, vnetmap_outcome)
             if next_port_map_source == SOURCE_LLDP:
+                reason = lldp_fallback_reason(vnetmap_outcome)
                 job_logger.warning(
-                    "Switch login failed on every switch — mapping ports from LLDP on the nodes (vnetmap_lldp.py)"
+                    "%s — mapping ports from LLDP on the nodes (vnetmap_lldp.py)", reason[:1].upper() + reason[1:]
                 )
 
         if has_vnetmap and next_port_map_source == SOURCE_LLDP:

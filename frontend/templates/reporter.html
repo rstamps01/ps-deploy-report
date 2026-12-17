@@ -204,7 +204,7 @@
                             <input type="checkbox" id="rptRunVnetmap" checked>
                             <span class="oneshot-item-name">Run Vnetmap <span class="info-icon" title="Run the VAST vnetmap topology tool before report generation for fresh port mapping and diagram data. Requires node SSH credentials.">&#9432;</span></span>
                         </label>
-                        <select id="rptVnetmapSource" class="vnetmap-source-select" aria-label="Port map source" title="Port map source. Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, or when the login fails on every switch. LLDP builds the port map without switch login and needs LLDP already running on the nodes.">
+                        <select id="rptVnetmapSource" class="vnetmap-source-select" aria-label="Port map source" title="Port map source. Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, when the login fails on every switch, or when vnetmap skips before any switch login (for example, no switches in VMS). LLDP builds the port map without switch login and needs LLDP already running on the nodes.">
                             <option value="auto">Auto</option>
                             <option value="vnetmap">vnetmap (switch login)</option>
                             <option value="lldp">LLDP from nodes</option>
@@ -2886,7 +2886,7 @@ async function populateOneShotChecklist() {
                 srcSub.id = 'vnetmapSourceSubField';
                 srcSub.style.display = defaultOn ? '' : 'none';
                 srcSub.innerHTML = '<label for="oneShotVnetmapSource">Port map source</label>' +
-                    '<select id="oneShotVnetmapSource" class="vnetmap-source-select" title="Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, or when the login fails on every switch.">' +
+                    '<select id="oneShotVnetmapSource" class="vnetmap-source-select" title="Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, when the login fails on every switch, or when vnetmap skips before any switch login.">' +
                     '<option value="auto">Auto</option>' +
                     '<option value="vnetmap">vnetmap (switch login)</option>' +
                     '<option value="lldp">LLDP from nodes</option></select>';

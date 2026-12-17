@@ -690,6 +690,7 @@ class VnetmapWorkflow:
                 return {
                     "success": False,
                     "skipped": True,
+                    "skipped_before_switch_login": True,
                     "message": "No switches registered in VMS; vnetmap needs switch IPs on Ethernet clusters",
                 }
             # Validate switch credentials for ETH mode.
@@ -713,7 +714,7 @@ class VnetmapWorkflow:
         config_problem, is_l3 = self._check_node_network_config(host, user, password, ssh_port, network_type)
         if config_problem:
             self.emit("warn", config_problem)
-            return {"success": False, "skipped": True, "message": config_problem}
+            return {"success": False, "skipped": True, "skipped_before_switch_login": True, "message": config_problem}
 
         # On EBox every host is both a CNode and a DNode, so local.cfg lists the
         # same IPs in both groups; vnetmap would otherwise map each host twice.

@@ -81,6 +81,7 @@ class _FakeVnetmapWorkflow:
 
     instances: List["_FakeVnetmapWorkflow"] = []
     auth_failed_all = False
+    skip_before_login = False
 
     def __init__(self, *_a, **_k):
         self.steps_run: List[int] = []
@@ -97,6 +98,8 @@ class _FakeVnetmapWorkflow:
 
     def run_step(self, step_id):
         self.steps_run.append(step_id)
+        if step_id == 2 and self.skip_before_login:
+            return {"success": False, "skipped": True, "skipped_before_switch_login": True, "message": "no switches"}
         if step_id == 4 and self.auth_failed_all:
             return {"success": False, "message": "auth failed", "switch_auth_failed_all": True}
         return {"success": True, "message": "ok", "switch_auth_failed_all": False}
@@ -154,6 +157,19 @@ def _run_job(source: str, switch_password: str) -> Dict[str, Any]:
 class TestReporterJobSourceSelection:
     def setup_method(self):
         _FakeVnetmapWorkflow.auth_failed_all = False
+        _FakeVnetmapWorkflow.skip_before_login = False
+
+    def teardown_method(self):
+        _FakeVnetmapWorkflow.skip_before_login = False
+
+    def test_auto_falls_back_to_lldp_when_vnetmap_skips_before_login(self):
+        _FakeVnetmapWorkflow.skip_before_login = True
+        assert _run_job("auto", "pw") == {"vnetmap_runs": 1, "lldp_runs": 1}
+        assert _FakeVnetmapWorkflow.instances[0].steps_run == [1, 2]
+
+    def test_explicit_vnetmap_does_not_fall_back_after_a_skip(self):
+        _FakeVnetmapWorkflow.skip_before_login = True
+        assert _run_job("vnetmap", "pw") == {"vnetmap_runs": 1, "lldp_runs": 0}
 
     def test_auto_without_switch_creds_runs_lldp_only(self):
         with patch("utils.switch_password_candidates.resolve_switch_password_candidates", return_value=[]):
@@ -310,7 +326,7 @@ def _runner(ops: List[str], source: str = "auto", switch_password: str = "pw", c
         )
 
 
-def _registry(auth_failed_all: bool = False):
+def _registry(auth_failed_all: bool = False, skip_before_login: bool = False):
     order: List[str] = []
 
     def make(op_id):
@@ -320,6 +336,13 @@ def _registry(auth_failed_all: bool = False):
 
         def run_step(step_id):
             order.append(f"{op_id}:{step_id}")
+            if op_id == "vnetmap" and step_id == 2 and skip_before_login:
+                return {
+                    "success": False,
+                    "skipped": True,
+                    "skipped_before_switch_login": True,
+                    "message": "no switches",
+                }
             if op_id == "vnetmap" and step_id == 4 and auth_failed_all:
                 return {"success": False, "message": "auth", "switch_auth_failed_all": True}
             return {"success": True, "message": "ok"}
@@ -365,6 +388,25 @@ class TestOneShotPortMapSource:
         assert runner._state.operation_results["vnetmap_output"] == "success"
         assert "LLDP" in runner._state.operation_details["vnetmap"]
         assert runner._produced_port_map_source == "lldp"
+
+    def test_auto_falls_back_when_vnetmap_skips_before_login(self):
+        registry, order = _registry(skip_before_login=True)
+        runner = _runner(["vnetmap"])
+        with patch("workflows.WorkflowRegistry", registry):
+            runner._run_operations()
+        assert _ops_run(order) == ["vnetmap", "vnetmap_lldp"]
+        assert "vnetmap:3" not in order
+        assert runner._state.operation_results["vnetmap"] == "success"
+        assert "skipped before any switch login (no switches)" in runner._state.operation_details["vnetmap"]
+        assert runner._produced_port_map_source == "lldp"
+
+    def test_explicit_vnetmap_does_not_fall_back_after_a_skip(self):
+        registry, order = _registry(skip_before_login=True)
+        runner = _runner(["vnetmap"], source="vnetmap")
+        with patch("workflows.WorkflowRegistry", registry):
+            runner._run_operations()
+        assert _ops_run(order) == ["vnetmap"]
+        assert runner._state.operation_results["vnetmap"] == "skipped"
 
     def test_auto_keeps_vnetmap_when_login_works(self):
         registry, order = _registry()

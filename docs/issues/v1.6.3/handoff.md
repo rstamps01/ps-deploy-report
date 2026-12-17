@@ -26,8 +26,8 @@ after its PR merges, with owner approval.
 
 ## Next agent actions
 
-1. NET-7 in review: [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58); open owner decision on Auto
-   when vnetmap skips before any login, per [`../NET-7/handoff.md`](../NET-7/handoff.md).
+1. NET-7 in review: [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58); owner decisions are in;
+   left are the manual UI check and the N12 lab run, per [`../NET-7/handoff.md`](../NET-7/handoff.md).
 2. OBS-1 and FR-7 are unblocked (HCF-3 and FR-10 merged): one worktree each off `develop`, failing-first test,
    parent review + gate + PR.
 3. TP-4 follow-ups: owner to decide whether `bundle/last` keyed by IP becomes a v1.6.3 item.

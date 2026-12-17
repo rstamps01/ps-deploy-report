@@ -28,8 +28,10 @@ from workflows.topology_source import (
     SOURCE_LLDP,
     SOURCE_VNETMAP,
     find_latest_topology_output,
+    lldp_fallback_reason,
     normalize_topology_source,
     parse_topology_output,
+    port_map_outcome,
     select_topology_source,
 )
 from utils.switch_password_candidates import (
@@ -1658,21 +1660,19 @@ class OneShotRunner:
 
             if run_id != "vnetmap" or lldp_selected:
                 continue
-            follow_up = select_topology_source(
-                self._port_map_source(), self._has_switch_creds(), step_results.get(4, {})
-            )
+            outcome = port_map_outcome(step_results)
+            follow_up = select_topology_source(self._port_map_source(), self._has_switch_creds(), outcome)
             if follow_up == SOURCE_LLDP:
+                reason = lldp_fallback_reason(outcome)
                 self._emit(
                     "warn",
-                    "Switch login failed on every switch; mapping ports from LLDP on the nodes (vnetmap_lldp.py).",
+                    f"{reason[:1].upper() + reason[1:]}; mapping ports from LLDP on the nodes (vnetmap_lldp.py).",
                 )
                 self._run_operation(idx, "vnetmap_lldp")
                 with self._lock:
                     if self._state.operation_results.get("vnetmap") == "success":
                         for cat in self._categories_for("vnetmap"):
-                            self._state.operation_details[cat] = (
-                                "vnetmap switch login failed on every switch; port map from LLDP on the nodes"
-                            )
+                            self._state.operation_details[cat] = f"{reason}; port map from LLDP on the nodes"
 
     def _run_operation(self, idx: int, op_id: str) -> Dict[int, Dict[str, Any]]:
         """Run every step of one workflow and record its outcome under its bundle categories.
