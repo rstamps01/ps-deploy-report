@@ -16,6 +16,7 @@ layout when it is disabled:
 
 import json
 import sys
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -365,6 +366,51 @@ class TestOneShotOperationSegmentation:
         # No cluster paths resolved → set_output_dir must NOT be called.
         runner._run_operations()
         assert "dir" not in holder
+
+
+class TestOneShotBundleSegmentation:
+    def _runner(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(utils, "get_data_dir", lambda: tmp_path)
+        from oneshot_runner import OneShotRunner
+
+        runner = OneShotRunner(["vperfsanity"], {"cluster_ip": "192.168.2.2"})
+        monkeypatch.setattr(runner, "_load_config", lambda: {})
+        return runner
+
+    @staticmethod
+    def _tech_port_cluster(data_dir, key, name):
+        paths = cp.cluster_paths(data_dir, key)
+        paths.ensure_all()
+        cp.write_cluster_marker(paths.root, {"name": name, "cluster_ip": "192.168.2.2"})
+        (paths.scripts / "vperfsanity_results_192.168.2.2_20260301_120000.txt").write_text(f"perf {name}")
+        return paths
+
+    def test_bundle_lands_in_run_cluster_folder(self, tmp_path, monkeypatch):
+        """REGRESSION (TP-4): one-shot bundles went to the flat ``output/bundles/``
+        and showed under Unassigned (legacy) instead of their Tech Port cluster."""
+        self._tech_port_cluster(tmp_path, "lax01__P1", "lax01")
+        nyc = self._tech_port_cluster(tmp_path, "nyc02__P2", "nyc02")
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._cluster_key = "nyc02__P2"
+        runner._cluster_paths = nyc
+
+        runner._run_bundling()
+
+        bundle = Path(runner._state.bundle_path)
+        assert bundle.parent == nyc.bundles
+        with zipfile.ZipFile(bundle) as zf:
+            members = [n for n in zf.namelist() if n.endswith("vperfsanity_results_192.168.2.2_20260301_120000.txt")]
+            assert members
+            assert all(zf.read(n) == b"perf nyc02" for n in members)
+
+    def test_bundle_flat_when_no_cluster_paths(self, tmp_path, monkeypatch):
+        (tmp_path / "output" / "scripts").mkdir(parents=True)
+        (tmp_path / "output" / "scripts" / "vperfsanity_results_192.168.2.2_20260301_120000.txt").write_text("x")
+        runner = self._runner(tmp_path, monkeypatch)
+
+        runner._run_bundling()
+
+        assert Path(runner._state.bundle_path).parent == tmp_path / "output" / "bundles"
 
 
 # ---------------------------------------------------------------------------
