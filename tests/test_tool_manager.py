@@ -1,4 +1,6 @@
 import os
+import shutil
+import subprocess
 import sys
 import time
 import types
@@ -231,5 +233,25 @@ class TestToolManagerDeploy:
             "vnetmap_lldp.py", "host", "user", "pass", skip_mkdir=True, remote_dir=run_dir
         )
         cmd = mock_ssh.call_args_list[0][0][3]
-        assert cmd.startswith("wget -q --no-hsts ")
+        assert cmd.startswith("wget -q $(wget --help 2>&1 | grep -o -m1 -- --no-hsts) ")
         assert cmd.endswith(f"-O {run_dir}/vnetmap_lldp.py 2>&1")
+
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+    @pytest.mark.parametrize(
+        "help_text,expected", [("  --no-hsts   disable HSTS\n", "--no-hsts"), ("  -q quiet\n", "")]
+    )
+    def test_no_hsts_is_passed_only_when_wget_has_it(self, tool_manager, mock_ssh, tmp_path, help_text, expected):
+        mock_ssh.side_effect = [(1, "", "error")]
+        run_dir = "/tmp/asbuilt_lldp.Ab3dE6gH"
+        tool_manager.deploy_tool_to_cnode(
+            "vnetmap_lldp.py", "host", "user", "pass", skip_mkdir=True, remote_dir=run_dir
+        )
+        cmd = mock_ssh.call_args_list[0][0][3]
+        fake = tmp_path / "wget"
+        fake.write_text(f'#!/bin/sh\n[ "$1" = --help ] && printf \'{help_text}\' && exit 0\necho "ARGS:$*"\n')
+        fake.chmod(0o755)
+        out = subprocess.run(
+            ["bash", "-c", cmd], capture_output=True, text=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}
+        ).stdout
+        url = ToolManager.TOOLS["vnetmap_lldp.py"]["url"]
+        assert out.split() == ["ARGS:-q", *([expected] if expected else []), url, "-O", f"{run_dir}/vnetmap_lldp.py"]

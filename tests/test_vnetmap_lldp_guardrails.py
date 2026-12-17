@@ -75,7 +75,7 @@ SHELL_WRITE_PATTERNS: List[Tuple[str, str]] = [
 ]
 
 PYTHON_INVOCATION = re.compile(r"\bpython3?\b[^;&|\n\"']*")
-WRAPPER_INVOCATION = "python3 -B -E -s -c"
+WRAPPER_INVOCATION = "python3 -B -I -c"
 OPERATION_ARG = re.compile(r"--operation(?:\s+|=)['\"]?([\w-]+)")
 RM_TARGET = re.compile(r"\brm\s+-rf\s+--\s+(\S+)")
 
@@ -417,6 +417,7 @@ print(fmt)
 TIMEOUT_SHIM = '#!/bin/sh\n[ "$1" = "-k" ] && shift 2\nshift\nexec "$@"\n'
 SHA256SUM_SHIM = '#!PYTHON\nimport hashlib, sys\nprint(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() + "  -")\n'
 FAILING_STAT = "#!/bin/sh\necho 'stat: cannot statx' >&2\nexit 1\n"
+FAILING_SHA256SUM = "#!/bin/sh\necho 'sha256sum: read error' >&2\nexit 1\n"
 FAKE_CLUSH = '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_CLUSH_LOG"\n'
 
 
@@ -544,6 +545,31 @@ class TestWrapperExecution:
         proc, _g, _home = self._run(run_dir, tmp_path, shims={"stat": FAILING_STAT})
         assert "guard-unknown" in proc.stdout
         assert "guard-unchanged" not in proc.stdout
+
+    def test_failing_hash_reports_unknown(self, run_dir, tmp_path):
+        proc, _g, _home = self._run(run_dir, tmp_path, shims={"sha256sum": FAILING_SHA256SUM})
+        assert "guard-unknown" in proc.stdout
+        assert "guard-unchanged" not in proc.stdout
+
+    @pytest.mark.skipif(not shutil.which("timeout", path=SYSTEM_PATH), reason="needs GNU timeout (Linux CI)")
+    def test_hung_tool_is_stopped_and_the_guard_still_runs(self, run_dir, tmp_path):
+        with patch.object(lldp_mod, "TOOL_TIMEOUT_S", 1):
+            proc, guarded, _home = self._run(run_dir, tmp_path, extra="import time; time.sleep(60)")
+        assert proc.returncode == 124, proc.stdout + proc.stderr
+        assert "guard-unchanged" in proc.stdout
+        assert guarded.read_text() == ORIGINAL
+
+
+@pytest.mark.skipif(BASH is None or not shutil.which("pkill"), reason="needs bash and pkill")
+def test_stop_command_kills_a_leftover_tool_but_not_its_own_shell(run_dir):
+    leftover = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(run_dir)])
+    try:
+        proc = subprocess.run([BASH, "-c", build_stop_tool_command(str(run_dir))], capture_output=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        assert leftover.wait(timeout=10) != 0
+    finally:
+        if leftover.poll() is None:
+            leftover.kill()
 
 
 REAL_TOOL_CACHE = Path(__file__).parent.parent / "output" / "tools" / TOOL_NAME

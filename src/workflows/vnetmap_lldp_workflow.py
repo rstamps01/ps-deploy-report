@@ -38,8 +38,10 @@ RUN_DIR_RE = re.compile(r"^/tmp/asbuilt_lldp\.[A-Za-z0-9]{8}$")
 # file that keeps the version string is refused too.
 AUDITED_TOOL_VERSIONS = ("1.0.1",)
 AUDITED_TOOL_SHA256 = ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",)  # v1.0.1
-# Below the 900 s step 3 SSH timeout, so the remote tool is stopped before the channel gives up.
-TOOL_TIMEOUT_S = 870
+SHOW_MAPPING_SSH_TIMEOUT_S = 900
+# TOOL_TIMEOUT_S + the 10 s kill grace + SSH connect time stays under the step 3 SSH
+# timeout, so the remote tool is stopped and the guard still runs before the channel gives up.
+TOOL_TIMEOUT_S = 840
 TOOL_TIMEOUT_RCS = (124, 137)
 CONFLUENCE_PAGE = "7347404806"
 MARKER = "[asbuilt-reporter]"
@@ -56,7 +58,7 @@ LLDPAD_PACKAGE_MISSING_MESSAGE = (
 
 
 WRAPPER_SOURCE = f"""
-import hashlib, importlib.util, os, re, sys
+import hashlib, os, re, sys, types
 sys.dont_write_bytecode = True
 d = sys.argv[1]
 tool = os.path.join(d, {TOOL_NAME!r})
@@ -68,9 +70,10 @@ v = m.group(1) if m else None
 if v not in {AUDITED_TOOL_VERSIONS!r} or h not in {AUDITED_TOOL_SHA256!r}:
     print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py version %s (sha256 %s) is not audited; not run" % (v, h[:16]))
     sys.exit(4)
-spec = importlib.util.spec_from_file_location("vnetmap_lldp_tool", tool)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+mod = types.ModuleType("vnetmap_lldp_tool")
+mod.__file__ = tool
+sys.modules[mod.__name__] = mod
+exec(compile(raw, tool, "exec"), mod.__dict__)
 if getattr(mod, "SWITCH_MAPPING_FILE", None) != {MAPPING_FILE!r} or getattr(mod, "LOG_DIR", None) != os.path.expanduser("~/logs"):
     print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py write paths changed; not run")
     sys.exit(4)
@@ -84,12 +87,14 @@ mod.main()
 def build_tool_command(run_dir: str) -> str:
     """The only interpreter command sent to the CNode: the wrapper, run against ``run_dir``.
 
-    ``-B -E -s`` keep Python from writing bytecode or reading ``PYTHON*`` variables and the
-    user site before the wrapper starts; ``timeout`` stops the tool even if SSH drops.
+    ``-B -I`` keep Python from writing bytecode or reading ``PYTHON*`` variables, the user
+    site or the current folder before the wrapper starts; ``timeout`` stops the tool even if
+    SSH drops. ``run_dir`` must stay within the first 4 KB of the command line, where
+    ``pkill -f`` (:func:`build_stop_tool_command`) can see it.
     """
     encoded = base64.b64encode(WRAPPER_SOURCE.encode()).decode()
     return (
-        f"timeout -k 10 {TOOL_TIMEOUT_S} python3 -B -E -s -c "
+        f"timeout -k 10 {TOOL_TIMEOUT_S} python3 -B -I -c "
         f"\"import base64;exec(base64.b64decode('{encoded}'))\" {run_dir}"
     )
 
@@ -113,7 +118,7 @@ def build_show_mapping_script(run_dir: str) -> str:
         f"_vlm_fp() {{ if [ -e {m} ]; then stat -c '%s %y %z %i %a %u:%g' {m} || echo FPERR; "
         f"if [ -r {m} ]; then sha256sum < {m} || echo FPERR; fi; else echo absent; fi; }}; "
         "_VLM_G0=$(_vlm_fp 2>&1); "
-        f"cd {run_dir} && {build_tool_command(run_dir)}; _VLM_RC=$?; "
+        f"ulimit -c 0; cd {run_dir} && {build_tool_command(run_dir)}; _VLM_RC=$?; "
         "_VLM_G1=$(_vlm_fp 2>&1); "
         f'case "$_VLM_G0 $_VLM_G1" in *FPERR*) echo "{MARKER} guard-unknown: {m} could not be fingerprinted";; '
         f'*) if [ "$_VLM_G0" = "$_VLM_G1" ]; then echo "{MARKER} guard-unchanged: {m}"; '
@@ -523,7 +528,7 @@ class VnetmapLLDPWorkflow:
             username=user,
             password=password,
             command=build_show_mapping_script(run_dir),
-            timeout=900,
+            timeout=SHOW_MAPPING_SSH_TIMEOUT_S,
         )
         stdout = result.stdout or ""
         guard = parse_guard_markers(stdout)
@@ -554,10 +559,12 @@ class VnetmapLLDPWorkflow:
         self.emit("success", f"{MAPPING_FILE}: unchanged (fingerprint checked before and after)")
 
         if result.returncode in TOOL_TIMEOUT_RCS:
-            self.emit("error", f"show-mapping did not finish within {TOOL_TIMEOUT_S} s and was stopped.")
+            self.emit(
+                "error", f"show-mapping timed out (limit {TOOL_TIMEOUT_S} s) or was stopped (rc={result.returncode})."
+            )
             return {
                 "success": False,
-                "message": f"vnetmap_lldp show-mapping timed out after {TOOL_TIMEOUT_S} s",
+                "message": f"vnetmap_lldp show-mapping timed out or was stopped (rc={result.returncode})",
                 "details": stdout,
             }
         if not result.success:

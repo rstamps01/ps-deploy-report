@@ -248,8 +248,9 @@ class ToolManager:
 
         # Step 2: Try to download directly to CNode
         self._emit("info", f"  Attempting direct download to CNode...")
-        # A caller-created folder means nothing else may be written: --no-hsts keeps wget from creating ~/.wget-hsts.
-        hsts = " --no-hsts" if remote_dir else ""
+        # A caller-created folder means nothing else may be written: --no-hsts keeps wget from creating
+        # ~/.wget-hsts. Only wget 1.17+ has HSTS (and the option); older wget would reject it.
+        hsts = " $(wget --help 2>&1 | grep -o -m1 -- --no-hsts)" if remote_dir else ""
         wget_cmd = f'wget -q{hsts} "{url}" -O {remote_path} 2>&1'
 
         rc, stdout, stderr = run_ssh_command(host, username, password, wget_cmd, timeout=60, port=port)

@@ -15,8 +15,11 @@ from workflows.vnetmap_lldp_workflow import (  # noqa: E402
     LLDP_NOT_RUNNING_MESSAGE,
     MAPPING_FILE,
     MARKER,
+    SHOW_MAPPING_SSH_TIMEOUT_S,
+    TOOL_TIMEOUT_S,
     VnetmapLLDPWorkflow,
     assess_lldp_readiness,
+    build_show_mapping_script,
     build_stop_tool_command,
     build_tool_command,
     parse_clush_lines,
@@ -339,9 +342,19 @@ class TestShowMapping:
         assert result["success"] is False
         assert "not audited" in result["message"]
 
-    def test_runs_under_timeout_without_bytecode_or_user_site(self, workflow):
+    def test_runs_under_timeout_in_isolated_mode(self, workflow):
         cmd = build_tool_command(RUN_DIR)
-        assert cmd.startswith("timeout -k 10 870 python3 -B -E -s -c ")
+        assert cmd.startswith(f"timeout -k 10 {TOOL_TIMEOUT_S} python3 -B -I -c ")
+
+    def test_tool_timeout_leaves_room_for_kill_grace_and_ssh_connect(self):
+        assert TOOL_TIMEOUT_S + 10 + 30 < SHOW_MAPPING_SSH_TIMEOUT_S
+
+    def test_run_dir_stays_where_pkill_can_see_it(self):
+        cmd = build_tool_command(RUN_DIR)
+        assert cmd.index(RUN_DIR) + len(RUN_DIR) < 4000
+
+    def test_core_dumps_are_off_for_the_tool_run(self):
+        assert f"ulimit -c 0; cd {RUN_DIR} && " in build_show_mapping_script(RUN_DIR)
 
     def test_timeout_fails_step(self, workflow):
         stdout = f"{MARKER} guard-unchanged: {MAPPING_FILE}\n"
