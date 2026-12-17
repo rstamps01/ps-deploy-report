@@ -5,6 +5,7 @@ Workflows Package - Registry of available workflows and their implementations.
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 from utils.logger import get_logger
+from workflows.cluster_safety import BLOCKED_WORKFLOWS
 
 logger = get_logger(__name__)
 
@@ -52,7 +53,7 @@ class WorkflowRegistry:
                 "name": wcls().name,
                 "description": wcls().description,
                 "step_count": len(wcls().get_steps()),
-                "enabled": wcls().enabled,
+                "enabled": wcls().enabled and wid not in BLOCKED_WORKFLOWS,
                 "min_vast_version": wcls().min_vast_version,
             }
             for wid, wcls in cls._workflows.items()

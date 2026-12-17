@@ -1,0 +1,2 @@
+### Changed
+- **Cluster safety guard (SAFE-1).** A workflow can now be blocked on the server: it is hidden in Advanced Operations and the Test Suite, a request to start it is refused with HTTP 403 before anything reaches the cluster (including One-Shot pre-validation probes), and a blocked step is recorded as skipped with the reason rather than failed. No workflow is blocked: vperfsanity, VAST Support Tools and VMS Log Bundle work as in v1.6.2, since they change only their own tool resources and log-gathering `/tmp` staging, never core cluster files.

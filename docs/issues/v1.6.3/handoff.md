@@ -15,6 +15,11 @@ tasks: [`tasks.md`](tasks.md). Owner decisions: `docs/DECISIONS.md` 2026-11-11.
 - TP-4 #54: review fixes pushed 2026-12-16 (`75c2c1c`): bundles land in `clusters/<key>/output/bundles/`, Results file actions scoped by `cluster_key`, Unassigned check short-circuits; local gate and CI green, independent re-review APPROVE. Two pre-existing follow-ups logged in the PR comment (`bundle/last` keyed by IP only; rebuild-path bundles for Tech Port not cluster-scoped). Manual UI check (T8) still pending.
 - NET-7 (`feature/NET-7-vnetmap-lldp`, pushed, no PR yet): N1–N6 committed (`b528a1f` parser, `9c4cfbe`
   workflow + selector + guardrail test + tool manager, `f026f2f` mapper/diagram). Parent integration N7–N10 next.
+- SAFE-1 merged 2026-12-17 ([#57](https://github.com/rstamps01/ps-deploy-report/pull/57), `af3419e`): rule
+  `cluster-safety-18` (core cluster files never changed; tool-owned resources and log-gathering `/tmp` staging
+  allowed), empty `BLOCKED_WORKFLOWS` guard. Owner instruction: get approval before any change that removes,
+  disables or blocks functionality. Optional cleanups SAFE-2/SAFE-3 are tracked, not v1.6.3. #52–#55 still
+  merge cleanly on `develop`.
 - TP-3: owner chose "decide later"; ask again before the release cut, else move to v1.7.0 with the reason.
 
 ## Worktrees (one per branch; never switch branches in `~/vast-asbuilt-reporter`)

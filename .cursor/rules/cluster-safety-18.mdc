@@ -1,0 +1,48 @@
+---
+description: Cluster safety — core cluster files and objects are never changed; external validation tools may add, replace and remove their own resources; get owner approval before removing functionality
+alwaysApply: true
+---
+# Cluster Safety (owner rule, 2026-12-16; scope clarified 2026-12-17)
+
+Core cluster files and objects are never edited, overwritten, appended to, truncated, moved, renamed,
+re-owned, chmod'd or deleted. Core means anything that belongs to the cluster rather than to a validation
+tool: VAST software and its configuration, system files on nodes and switches, customer data, and VMS
+objects the customer or VAST created (views, users, policies, tenants, VIP pools, tokens).
+
+## Permitted: resources of external validation tools
+- External tools (vperfsanity and elbencho, vast_support_tools.py, vnetmap.py, vnetmap_lldp.py) may add,
+  replace and remove their own files, settings, logs and objects, including leftovers from earlier runs of
+  the same tool, as long as nothing core is affected. Examples the owner accepted on 2026-12-17:
+  - vperfsanity: removing earlier `vperfsanity` views, the `vperfsanity` view policy and user,
+    `/mnt/vperfsanity` and elbencho services, then creating and removing its own.
+  - Support Tools: replacing `/vast/data/vast_support_tools.py` (and its owner/mode); the tool appending to
+    and rotating its own `support-checks` log.
+- Log gathering: the log bundle workflow may remove `/tmp` resources used for staging and archiving logs
+  (for example `/tmp/vast_log_bundle`).
+- Anything a run adds for testing should still be removed by a declared cleanup step (`CLEANUP_STEPS`,
+  `CLEANUP_REQUIRED_AFTER_STEP`) that also runs on failure and cancel.
+
+## Never
+- Write to, remove or re-own a core path or object, even when a tool would do so by default; redirect or
+  refuse that write.
+- Switches: anything but read-only commands (`show`, `nv show`, `net show`, `cat`). Never enter config mode
+  or save.
+- VMS API: data collection is GET-only; only objects that belong to a validation tool may be created or
+  deleted.
+
+## Owner-accepted as they are (2026-12-16, `docs/DECISIONS.md`)
+- vnetmap.py: its deploy to `/tmp/vast_scripts` and its `/vast/log/vnetmap-*.txt` output.
+- The VMS API-token fallback in `authenticate()`.
+- SSH/sudo entries in system logs (unavoidable for any remote access).
+
+## Removing functionality needs owner approval first (2026-12-17)
+Before any code change that removes, disables or blocks existing functionality (a workflow, step, option,
+route or output), describe the change and get the owner's approval. Do not make the change first and ask
+afterwards.
+
+## Enforcement
+- `src/workflows/cluster_safety.py` `BLOCKED_WORKFLOWS` hides a workflow, makes the server refuse it
+  (HTTP 403) and makes its steps refuse before any remote call. It is empty; adding or removing an entry
+  needs owner approval.
+- New or changed remote commands come with a test that records the commands sent (mocked SSH) and fails on
+  a write to a core path.

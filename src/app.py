@@ -764,6 +764,9 @@ def _register_routes(app: Flask) -> None:
         workflow_id = request.form.get("workflow_id", "").strip()
         if not workflow_id:
             return jsonify({"error": "workflow_id required"}), 400
+        blocked = _blocked_ops_response([workflow_id])
+        if blocked is not None:
+            return blocked
 
         credentials = {
             "cluster_ip": request.form.get("cluster_ip", "").strip(),
@@ -1162,6 +1165,9 @@ def _register_routes(app: Flask) -> None:
 
         data = request.get_json(silent=True) or {}
         selected_ops = data.get("selected_ops", [])
+        blocked = _blocked_ops_response(selected_ops)
+        if blocked is not None:
+            return blocked
         include_health = data.get("include_health", True)
         use_default_creds = data.get("use_default_creds", False)
         credentials = _extract_oneshot_credentials(data)
@@ -1226,6 +1232,9 @@ def _register_routes(app: Flask) -> None:
 
         if not selected_ops:
             return jsonify({"error": "No operations selected"}), 400
+        blocked = _blocked_ops_response(selected_ops)
+        if blocked is not None:
+            return blocked
 
         app.config["ONESHOT_CANCEL"].clear()
         runner = OneShotRunner(
@@ -2154,6 +2163,18 @@ def _register_routes(app: Flask) -> None:
 # ---------------------------------------------------------------------------
 # One-shot helpers
 # ---------------------------------------------------------------------------
+
+
+def _blocked_ops_response(op_ids: Any) -> Optional[Tuple[Response, int]]:
+    """403 naming each SAFE-1 blocked workflow in ``op_ids``; ``None`` when none is blocked."""
+    from workflows.cluster_safety import blocked_ids, blocked_message
+
+    if not isinstance(op_ids, (list, tuple)):
+        return None
+    blocked = blocked_ids(str(op_id) for op_id in op_ids)
+    if not blocked:
+        return None
+    return jsonify({"error": " ".join(blocked_message(op_id) for op_id in blocked), "blocked": blocked}), 403
 
 
 def _extract_oneshot_credentials(data: Dict[str, Any]) -> Dict[str, Any]:
