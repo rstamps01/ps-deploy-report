@@ -26,9 +26,8 @@ Start here. Code and git outrank this file. Findings: [`spec.md`](spec.md). Stan
 ## Next
 
 1. Owner review and merge of PR #57 (touches an always-applied rule and `AGENTS.md`).
-2. Optional, not required by the rule (ask before starting): vperfsanity cleans only the SSH CNode, so the
-   package and `artifacts/s3cred.txt` stay on other pool CNodes; `SessionManager` timeout leaves its
-   `/tmp/<session>_cmd.sh` and log.
+2. Optional cleanups, tracked as SAFE-2 (vperfsanity package on other pool CNodes) and SAFE-3
+   (`SessionManager` timeout files) in `docs/TODO-ROADMAP.md`; not v1.6.3, ask the owner before starting.
 
 ## Gotchas
 
