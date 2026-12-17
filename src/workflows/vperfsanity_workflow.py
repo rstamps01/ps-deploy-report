@@ -28,6 +28,7 @@ from utils.ssh_adapter import (
 )
 from utils.logger import get_logger
 from workflows.vperfsanity_output import VperfsanityOutputFilter, visible_tail
+from workflows.cluster_safety import BLOCKED_WORKFLOWS, blocked_result
 
 logger = get_logger(__name__)
 
@@ -121,6 +122,8 @@ class VperfsanityWorkflow:
         return True, "Prerequisites met"
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
+        if "vperfsanity" in BLOCKED_WORKFLOWS:
+            return dict(blocked_result("vperfsanity"))
         step_methods = {
             1: self._step_deploy_package,
             2: self._step_extract_package,

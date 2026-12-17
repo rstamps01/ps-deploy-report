@@ -22,6 +22,15 @@ logger = get_logger(__name__)
 TRANSCRIPT_TIER = "transcript"
 
 
+def is_blocked_workflow(workflow_id: str) -> bool:
+    """True when SAFE-1 blocks the workflow; it must not start or contact the cluster."""
+    try:
+        from workflows.cluster_safety import BLOCKED_WORKFLOWS
+    except ImportError:  # fallback definitions only; they have no instance that could run
+        return False
+    return workflow_id in BLOCKED_WORKFLOWS
+
+
 class StepStatus(Enum):
     """Status of a workflow step."""
 
@@ -230,7 +239,7 @@ class AdvancedOpsManager:
                 "name": w["name"],
                 "description": w["description"],
                 "step_count": len(w["steps"]),
-                "enabled": w["enabled"],
+                "enabled": w["enabled"] and not is_blocked_workflow(w["id"]),
             }
             for w in self._workflows.values()
         ]
@@ -291,6 +300,9 @@ class AdvancedOpsManager:
             workflow = self._workflows.get(workflow_id)
             if not workflow:
                 logger.error(f"Workflow not found: {workflow_id}")
+                return False
+            if is_blocked_workflow(workflow_id):
+                logger.warning(f"Refusing blocked workflow: {workflow_id} (SAFE-1)")
                 return False
 
             # Initialize state
@@ -425,6 +437,10 @@ class AdvancedOpsManager:
         try:
             if self._cancel_event.is_set():
                 result = StepResult(StepStatus.SKIPPED, "Cancelled by user")
+            elif is_blocked_workflow(workflow_id):
+                from workflows.cluster_safety import blocked_message
+
+                result = StepResult(StepStatus.SKIPPED, blocked_message(workflow_id))
             else:
                 # Get the workflow instance and execute the step
                 with self._lock:

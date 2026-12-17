@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from script_runner import ScriptRunner
 from utils.logger import get_logger
 from utils.ssh_adapter import is_ssh_transport_failure, ssh_transport_failure_message
+from workflows.cluster_safety import BLOCKED_WORKFLOWS, blocked_result
 
 logger = get_logger(__name__)
 
@@ -102,6 +103,8 @@ class LogBundleWorkflow:
         return True, "Prerequisites met"
 
     def run_step(self, step_id: int) -> Dict[str, Any]:
+        if "log_bundle" in BLOCKED_WORKFLOWS:
+            return dict(blocked_result("log_bundle"))
         step_methods = {
             1: self._step_discover_sizes,
             2: self._step_confirm_collection,
