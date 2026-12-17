@@ -13,6 +13,10 @@ Append-only decision log (ADR-lite) **and** working-memory ledger for the agenti
 
 ## Decisions (newest first)
 
+### 2026-12-17 — NET-7: audited vnetmap_lldp.py comes from the cache when upstream changes
+- **Problem:** only the audited `vnetmap_lldp.py` bytes run (SHA-256 pin), but field deploys download first, so a new upstream release would make every LLDP run refuse to start while CI (which skips the real-tool test on a mismatch) stays green.
+- **Decision (owner):** field fix. Step 1 hashes the deployed file on the CNode and, if it is not audited, deploys the audited copy from the local tool cache; Update Tools keeps an audited cached copy instead of replacing it with an unaudited download. The CI real-tool test keeps skipping on a mismatch; a new upstream release still needs a manual re-audit. **Approver:** user (2026-12-17).
+
 ### 2026-12-17 — SAFE-1 scope clarified; vperfsanity, Support Tools and Log Bundle re-enabled
 - **Clarification (owner):** vperfsanity and vast_support_tools.py are external tools used before hand-off. Their own settings, files and objects may be added, replaced and removed, including resources from earlier runs of the same tool, provided nothing core to the cluster is affected. Log Bundle may remove `/tmp` resources in line with log gathering.
 - **Action:** the three workflows return to their v1.6.2 behavior; `BLOCKED_WORKFLOWS` is empty but the guard stays (hidden in listings, HTTP 403 at the start routes, steps refused before any remote call). `cluster-safety-18` now protects core cluster files and objects. The per-run-folder reworks in the SAFE-1 handoff are no longer required.

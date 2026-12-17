@@ -11,7 +11,8 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
   `82b9ab7`, no-write rework `30f5c7d` (owner rule `cluster-safety-18`).
 - `origin/develop` merged in (`65a9b3c`, 2026-12-17): wave A (FR-10, FR-11, TP-4, HCF-3) and SAFE-1. Only
   conflict was `tasks.md`; TP-4's per-cluster bundler/scanner and NET-7's dual-prefix globbing merged cleanly.
-- Review follow-ups on `30f5c7d` done in `1bb397e` and `d96309e`, each independently reviewed (no blockers):
+- Review follow-ups on `30f5c7d` done in `1bb397e` and `d96309e` (`1bb397e` independently reviewed, no blockers;
+  `d96309e` applies that review):
   - Wrapper pins the audited bytes (`AUDITED_TOOL_SHA256`, v1.0.1 `59dd5262…`, checked against the published
     file) and executes exactly the bytes it hashed; checks `LOG_DIR == ~/logs` too.
   - `ulimit -c 0; cd <run_dir> && timeout -k 10 840 python3 -B -I -c …`; 840 + 10 + 30 s connect < 900 s.
@@ -29,10 +30,9 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 
 - **N11:** open the PR to `develop` (body: summary, behavior change, no-write design, test evidence, N12 still
   open). Then bugbot/security-review (they diff a stale base: verify findings), register to in-review.
-- **Owner decision (open):** the real-tool test downloads `vnetmap_lldp.py` in CI and skips when offline or when
-  the published file no longer matches the pin. Field deploys are internet-first, so an upstream change would make
-  every LLDP run refuse (exit 4) while CI stays green. Options: fail instead of skip under `CI`; or vendor the
-  audited bytes as a fixture; or deploy from the cache when the download does not match the pin.
+- **Owner decision 2026-12-17 (done in `da6fca2`):** when the downloaded tool is not audited, step 1 deploys the
+  audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
+  `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.
 - **N12 (owner):** lab run on a cluster with LLDP active; sanitized output into `tests/fixtures/vnetmap_lldp/`;
   re-run `clush -a` coverage.
 - Known limits: with the LLDP source, Tier 3 health checks still SSH to switches when a switch password is given
