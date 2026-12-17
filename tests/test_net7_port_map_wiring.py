@@ -255,6 +255,26 @@ class TestRunLLDPWorkflowForJob:
                 )
         assert [c.args[0] for c in wf.run_step.call_args_list] == [1, 2, 6]
 
+    def test_cancel_between_steps_still_removes_the_run_dir(self):
+        from app import _JobCancelled, _run_lldp_workflow_for_job, create_flask_app
+
+        checks = iter([None, _JobCancelled()])
+
+        def check_cancel(_app):
+            exc = next(checks)
+            if exc is not None:
+                raise exc
+
+        wf = self._cleanup_wf(lambda sid: {"success": True})
+        with patch("workflows.vnetmap_lldp_workflow.VnetmapLLDPWorkflow", return_value=wf), patch(
+            "app._check_cancel", side_effect=check_cancel
+        ):
+            with pytest.raises(_JobCancelled):
+                _run_lldp_workflow_for_job(
+                    create_flask_app(), {"cluster_ip": IP, "node_password": "pw"}, None, MagicMock()
+                )
+        assert [c.args[0] for c in wf.run_step.call_args_list] == [1, 6]
+
     def test_success_runs_cleanup_once(self):
         from app import _run_lldp_workflow_for_job, create_flask_app
 

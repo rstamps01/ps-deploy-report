@@ -9,7 +9,8 @@ The workflow never edits, overwrites or removes an existing file on the cluster.
 runs from a fresh ``mktemp -d`` folder that the cleanup step removes (also after a failure
 or cancel). The tool's only two writes (``/userdata/switch_mapping.json`` and
 ``~/logs/vnetmap_<ts>.log``) are redirected into that folder, and the existing mapping
-file is fingerprinted read-only before and after the run. Only audited tool versions run.
+file is fingerprinted read-only before and after the run. Only the audited tool (version and
+SHA-256) runs.
 LLDP service and package state is only read (``tests/test_vnetmap_lldp_guardrails.py``).
 """
 
@@ -33,8 +34,13 @@ MAPPING_FILE = "/userdata/switch_mapping.json"
 RUN_DIR_TEMPLATE = "/tmp/asbuilt_lldp.XXXXXXXX"  # nosec B108 - unique per run, removed by step 6
 RUN_DIR_RE = re.compile(r"^/tmp/asbuilt_lldp\.[A-Za-z0-9]{8}$")
 # Versions whose writes are known to be exactly SWITCH_MAPPING_FILE and LOG_DIR; any other
-# version is refused until it is re-audited.
+# version is refused until it is re-audited. The SHA-256 pins the audited bytes, so a changed
+# file that keeps the version string is refused too.
 AUDITED_TOOL_VERSIONS = ("1.0.1",)
+AUDITED_TOOL_SHA256 = ("59dd52621bbcc27932fcac9d1a9f9ec08e59d2f3bb824c2da08f8564c6a179b6",)  # v1.0.1
+# Below the 900 s step 3 SSH timeout, so the remote tool is stopped before the channel gives up.
+TOOL_TIMEOUT_S = 870
+TOOL_TIMEOUT_RCS = (124, 137)
 CONFLUENCE_PAGE = "7347404806"
 MARKER = "[asbuilt-reporter]"
 
@@ -50,21 +56,22 @@ LLDPAD_PACKAGE_MISSING_MESSAGE = (
 
 
 WRAPPER_SOURCE = f"""
-import importlib.util, os, re, sys
+import hashlib, importlib.util, os, re, sys
 sys.dont_write_bytecode = True
 d = sys.argv[1]
 tool = os.path.join(d, {TOOL_NAME!r})
-with open(tool) as f:
-    src = f.read()
-m = re.search(r"^__version__\\s*=\\s*['\\"]([^'\\"]+)['\\"]", src, re.M)
+with open(tool, "rb") as f:
+    raw = f.read()
+h = hashlib.sha256(raw).hexdigest()
+m = re.search(r"^__version__\\s*=\\s*['\\"]([^'\\"]+)['\\"]", raw.decode("utf-8", "replace"), re.M)
 v = m.group(1) if m else None
-if v not in {AUDITED_TOOL_VERSIONS!r}:
-    print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py version %s is not audited; not run" % v)
+if v not in {AUDITED_TOOL_VERSIONS!r} or h not in {AUDITED_TOOL_SHA256!r}:
+    print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py version %s (sha256 %s) is not audited; not run" % (v, h[:16]))
     sys.exit(4)
 spec = importlib.util.spec_from_file_location("vnetmap_lldp_tool", tool)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-if getattr(mod, "SWITCH_MAPPING_FILE", None) != {MAPPING_FILE!r} or not hasattr(mod, "LOG_DIR"):
+if getattr(mod, "SWITCH_MAPPING_FILE", None) != {MAPPING_FILE!r} or getattr(mod, "LOG_DIR", None) != os.path.expanduser("~/logs"):
     print({MARKER!r} + " tool-unaudited: vnetmap_lldp.py write paths changed; not run")
     sys.exit(4)
 mod.SWITCH_MAPPING_FILE = os.path.join(d, "switch_mapping.json")
@@ -75,18 +82,26 @@ mod.main()
 
 
 def build_tool_command(run_dir: str) -> str:
-    """The only interpreter command sent to the CNode: the wrapper, run against ``run_dir``."""
+    """The only interpreter command sent to the CNode: the wrapper, run against ``run_dir``.
+
+    ``-B -E -s`` keep Python from writing bytecode or reading ``PYTHON*`` variables and the
+    user site before the wrapper starts; ``timeout`` stops the tool even if SSH drops.
+    """
     encoded = base64.b64encode(WRAPPER_SOURCE.encode()).decode()
-    return f"python3 -c \"import base64;exec(base64.b64decode('{encoded}'))\" {run_dir}"
+    return (
+        f"timeout -k 10 {TOOL_TIMEOUT_S} python3 -B -E -s -c "
+        f"\"import base64;exec(base64.b64decode('{encoded}'))\" {run_dir}"
+    )
 
 
 def build_show_mapping_script(run_dir: str) -> str:
     """Build the single remote shell command that runs show-mapping without touching existing files.
 
     The tool runs from ``run_dir`` with its mapping file and log redirected into it. The
-    existing ``/userdata/switch_mapping.json`` is only fingerprinted (``stat``, plus a hash
-    when readable) before and after, and a ``guard-changed`` marker is printed if the
-    fingerprint differs. The tool's exit status is preserved.
+    existing ``/userdata/switch_mapping.json`` is only fingerprinted (``stat`` with
+    nanosecond times, plus a hash when readable) before and after. The marker is
+    ``guard-unchanged`` or ``guard-changed``, or ``guard-unknown`` when either fingerprint
+    could not be taken. The tool's exit status is preserved.
 
     Raises:
         ValueError: ``run_dir`` is not a per-run ``mktemp`` folder.
@@ -95,15 +110,32 @@ def build_show_mapping_script(run_dir: str) -> str:
         raise ValueError(f"Refusing to run outside a per-run folder: {run_dir!r}")
     m = MAPPING_FILE
     return (
-        f"_vlm_fp() {{ if [ -e {m} ]; then stat -c '%s %Y %Z %i %a %u:%g' {m}; "
-        f"if [ -r {m} ]; then sha256sum < {m} | cut -c1-64; fi; else echo absent; fi; }}; "
+        f"_vlm_fp() {{ if [ -e {m} ]; then stat -c '%s %y %z %i %a %u:%g' {m} || echo FPERR; "
+        f"if [ -r {m} ]; then sha256sum < {m} || echo FPERR; fi; else echo absent; fi; }}; "
         "_VLM_G0=$(_vlm_fp 2>&1); "
         f"cd {run_dir} && {build_tool_command(run_dir)}; _VLM_RC=$?; "
         "_VLM_G1=$(_vlm_fp 2>&1); "
-        f'if [ "$_VLM_G0" = "$_VLM_G1" ]; then echo "{MARKER} guard-unchanged: {m}"; '
-        f'else echo "{MARKER} guard-changed: {m} changed during the run"; fi; '
+        f'case "$_VLM_G0 $_VLM_G1" in *FPERR*) echo "{MARKER} guard-unknown: {m} could not be fingerprinted";; '
+        f'*) if [ "$_VLM_G0" = "$_VLM_G1" ]; then echo "{MARKER} guard-unchanged: {m}"; '
+        f'else echo "{MARKER} guard-changed: {m} changed during the run"; fi;; esac; '
         "exit $_VLM_RC"
     )
+
+
+def build_stop_tool_command(run_dir: str) -> str:
+    """Stop this user's processes that still reference ``run_dir`` (TERM, then KILL 1 s later if any matched).
+
+    The pattern is bracketed (``[/]tmp/...[.]...``) so it never matches the command line of
+    the shell running it, and this command must not contain ``run_dir`` literally.
+
+    Raises:
+        ValueError: ``run_dir`` is not a per-run ``mktemp`` folder.
+    """
+    if not RUN_DIR_RE.match(run_dir):
+        raise ValueError(f"Refusing to stop processes outside a per-run folder: {run_dir!r}")
+    pattern = "[/]" + run_dir[1:].replace(".", "[.]")
+    stop = f"pkill -u \"$(id -un)\" -f -- '{pattern}'"
+    return f"if {stop}; then sleep 1; {stop.replace('pkill ', 'pkill -KILL ', 1)}; fi; true"
 
 
 def parse_guard_markers(output: str) -> Dict[str, Any]:
@@ -111,9 +143,16 @@ def parse_guard_markers(output: str) -> Dict[str, Any]:
 
     Returns:
         Dict with ``unchanged`` (True only when the guard confirmed the file is unchanged),
-        ``changed`` and ``unaudited`` flags, and the ``message`` of the last marker seen.
+        ``changed``, ``unknown`` and ``unaudited`` flags, and the ``message`` of the last
+        marker seen.
     """
-    status: Dict[str, Any] = {"unchanged": False, "changed": False, "unaudited": False, "message": None}
+    status: Dict[str, Any] = {
+        "unchanged": False,
+        "changed": False,
+        "unknown": False,
+        "unaudited": False,
+        "message": None,
+    }
     for raw in (output or "").splitlines():
         line = raw.strip()
         if not line.startswith(MARKER):
@@ -123,6 +162,8 @@ def parse_guard_markers(output: str) -> Dict[str, Any]:
             status["unchanged"] = True
         elif kind == "guard-changed":
             status["changed"] = True
+        elif kind == "guard-unknown":
+            status["unknown"] = True
         elif kind == "tool-unaudited":
             status["unaudited"] = True
         else:
@@ -310,7 +351,10 @@ class VnetmapLLDPWorkflow:
             {
                 "id": 6,
                 "name": "Clean Up",
-                "description": "Remove the per-run folder from the CNode (also runs after a failure or cancel)",
+                "description": (
+                    "Stop any tool process left in the per-run folder, then remove the folder from the CNode "
+                    "(also runs after a failure or cancel)"
+                ),
             },
         ]
 
@@ -382,8 +426,10 @@ class VnetmapLLDPWorkflow:
 
         self.emit("info", f"Deploying {TOOL_NAME} to CNode (no switch credentials are used)...")
         rc, stdout, stderr = self._node_ssh(f"mktemp -d {RUN_DIR_TEMPLATE}", timeout=30)
-        run_dir = stdout.strip()
-        if rc != 0 or not RUN_DIR_RE.match(run_dir):
+        # Login scripts may print first; mktemp's own line is the last one that matches.
+        created = [line.strip() for line in stdout.splitlines() if RUN_DIR_RE.match(line.strip())]
+        run_dir = created[-1] if created else ""
+        if rc != 0 or not run_dir:
             self.emit("error", f"Could not create a per-run folder on the CNode: {(stderr or stdout).strip()[:200]}")
             return {"success": False, "message": "Could not create a per-run folder on the CNode"}
         self._step_data["run_dir"] = run_dir
@@ -401,6 +447,7 @@ class VnetmapLLDPWorkflow:
 
         remote_path = f"{run_dir}/{TOOL_NAME}"
         self._step_data["remote_script"] = remote_path
+        self.emit("info", f"When running steps one at a time, finish with step 6 (Clean Up) to remove {run_dir}.")
         return {"success": True, "message": f"Deployed {TOOL_NAME} to CNode", "details": remote_path}
 
     def _step_check_readiness(self) -> Dict[str, Any]:
@@ -496,11 +543,23 @@ class VnetmapLLDPWorkflow:
                 "check the file and report this run.",
             )
             return {"success": False, "message": f"{MAPPING_FILE} changed during the run", "details": stdout}
-        if guard["unchanged"]:
-            self.emit("success", f"{MAPPING_FILE}: unchanged (fingerprint checked before and after)")
-        else:
-            self.emit("warn", f"Could not confirm that {MAPPING_FILE} is unchanged; check it on the CNode.")
+        if not guard["unchanged"]:
+            why = "could not be fingerprinted" if guard["unknown"] else "no guard result was returned"
+            self.emit(
+                "error",
+                f"Could not confirm that {MAPPING_FILE} is unchanged ({why}); the output is not used. "
+                "Check the file on the CNode.",
+            )
+            return {"success": False, "message": f"Could not confirm that {MAPPING_FILE} is unchanged"}
+        self.emit("success", f"{MAPPING_FILE}: unchanged (fingerprint checked before and after)")
 
+        if result.returncode in TOOL_TIMEOUT_RCS:
+            self.emit("error", f"show-mapping did not finish within {TOOL_TIMEOUT_S} s and was stopped.")
+            return {
+                "success": False,
+                "message": f"vnetmap_lldp show-mapping timed out after {TOOL_TIMEOUT_S} s",
+                "details": stdout,
+            }
         if not result.success:
             self.emit("error", f"show-mapping exited with return code: {result.returncode}")
             return {
@@ -615,6 +674,8 @@ class VnetmapLLDPWorkflow:
             return {"success": False, "message": "Refused to remove an unexpected path"}
 
         self.emit("info", f"Removing the per-run folder {run_dir} from the CNode...")
+        # A tool left running (SSH dropped, cancel) could re-create the folder after rm.
+        self._node_ssh(build_stop_tool_command(run_dir), timeout=30)
         rc, stdout, stderr = self._node_ssh(f"rm -rf -- {run_dir} && test ! -e {run_dir} && echo removed", timeout=60)
         if rc != 0 or "removed" not in stdout:
             self.emit("error", f"Could not remove {run_dir}: {(stderr or stdout).strip()[:200]}")

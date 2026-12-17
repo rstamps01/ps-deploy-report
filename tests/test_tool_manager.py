@@ -222,3 +222,14 @@ class TestToolManagerDeploy:
         first_cmd2 = mock_ssh.call_args_list[0][0][3]
         assert "mkdir" not in first_cmd2
         assert "wget" in first_cmd2
+        assert "--no-hsts" not in first_cmd2
+
+    def test_deploy_into_caller_folder_writes_no_hsts_file(self, tool_manager, mock_ssh):
+        mock_ssh.side_effect = [(1, "", "error")]
+        run_dir = "/tmp/asbuilt_lldp.Ab3dE6gH"
+        tool_manager.deploy_tool_to_cnode(
+            "vnetmap_lldp.py", "host", "user", "pass", skip_mkdir=True, remote_dir=run_dir
+        )
+        cmd = mock_ssh.call_args_list[0][0][3]
+        assert cmd.startswith("wget -q --no-hsts ")
+        assert cmd.endswith(f"-O {run_dir}/vnetmap_lldp.py 2>&1")

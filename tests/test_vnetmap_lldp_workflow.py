@@ -17,6 +17,7 @@ from workflows.vnetmap_lldp_workflow import (  # noqa: E402
     MARKER,
     VnetmapLLDPWorkflow,
     assess_lldp_readiness,
+    build_stop_tool_command,
     build_tool_command,
     parse_clush_lines,
     parse_guard_markers,
@@ -156,6 +157,13 @@ class TestDeploy:
         assert result["success"] is False
         tm_cls.return_value.deploy_tool_to_cnode.assert_not_called()
         assert "run_dir" not in workflow._step_data
+
+    def test_login_banner_before_mktemp_output_is_ignored(self, workflow):
+        out = f"Welcome to the CNode\n/tmp/asbuilt_lldp.Banner01\n{RUN_DIR}\n"
+        with patch("workflows.vnetmap_lldp_workflow.ToolManager") as tm_cls, _mktemp_ssh(0, out):
+            tm_cls.return_value.deploy_tool_to_cnode.return_value = (True, "ok")
+            assert workflow.run_step(1)["success"] is True
+        assert workflow._step_data["run_dir"] == RUN_DIR
 
     def test_teleport_host_and_port(self, workflow):
         workflow.set_credentials(
@@ -331,14 +339,32 @@ class TestShowMapping:
         assert result["success"] is False
         assert "not audited" in result["message"]
 
-    def test_missing_guard_line_warns_but_passes(self, workflow):
+    def test_runs_under_timeout_without_bytecode_or_user_site(self, workflow):
+        cmd = build_tool_command(RUN_DIR)
+        assert cmd.startswith("timeout -k 10 870 python3 -B -E -s -c ")
+
+    def test_timeout_fails_step(self, workflow):
+        stdout = f"{MARKER} guard-unchanged: {MAPPING_FILE}\n"
+        result, _ = self._run(workflow, stdout, rc=124)
+        assert result["success"] is False
+        assert "timed out" in result["message"]
+
+    def test_missing_guard_line_fails(self, workflow):
         result, _ = self._run(workflow, "LLDP Connection Mapping:\n")
-        assert result["success"] is True
+        assert result["success"] is False
+        assert "Could not confirm" in result["message"]
         assert workflow._step_data["existing_file_guard"]["unchanged"] is False
+
+    def test_unknown_guard_fails(self, workflow):
+        stdout = f"LLDP Connection Mapping:\n{MARKER} guard-unknown: {MAPPING_FILE} could not be fingerprinted\n"
+        result, _ = self._run(workflow, stdout)
+        assert result["success"] is False
+        assert "Could not confirm" in result["message"]
 
     def test_parse_guard_markers(self):
         assert parse_guard_markers(f"{MARKER} guard-unchanged: x\n")["unchanged"] is True
         assert parse_guard_markers(f"{MARKER} guard-changed: x\n")["changed"] is True
+        assert parse_guard_markers(f"{MARKER} guard-unknown: x\n")["unknown"] is True
         assert parse_guard_markers(f"{MARKER} tool-unaudited: v\n")["unaudited"] is True
         assert parse_guard_markers("guard-changed: not a marker line\n")["changed"] is False
 
@@ -349,7 +375,21 @@ class TestCleanup:
         with patch("workflows.vnetmap_lldp_workflow.run_ssh_command", return_value=(0, "removed\n", "")) as ssh:
             result = workflow.run_step(6)
         assert result["success"] is True
-        assert ssh.call_args.args[3] == f"rm -rf -- {RUN_DIR} && test ! -e {RUN_DIR} && echo removed"
+        sent = [c.args[3] for c in ssh.call_args_list]
+        assert sent == [
+            build_stop_tool_command(RUN_DIR),
+            f"rm -rf -- {RUN_DIR} && test ! -e {RUN_DIR} && echo removed",
+        ]
+
+    def test_stop_command_matches_tool_processes_but_not_itself(self):
+        import re
+
+        cmd = build_stop_tool_command(RUN_DIR)
+        pattern = re.search(r"-- '([^']+)'", cmd).group(1)
+        assert RUN_DIR not in cmd
+        assert re.search(pattern, build_tool_command(RUN_DIR))
+        assert not re.search(pattern, cmd)
+        assert cmd.startswith('if pkill -u "$(id -un)" -f -- ') and "pkill -KILL -u" in cmd
 
     def test_nothing_to_clean_without_run_dir(self, workflow):
         with patch("workflows.vnetmap_lldp_workflow.run_ssh_command") as ssh:
