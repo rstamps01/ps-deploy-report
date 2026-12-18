@@ -177,6 +177,7 @@ One root cause runs through several of the health check items: `HealthCheckResul
 | ID   | Item | Priority | Status   | Notes |
 |------|------|----------|---------|--------|
 | TSE-9 | **Coverage — low-coverage modules:** Expand tests for external_port_mapper, rack_diagram, report_builder, health_checker, tool_manager, script_runner, workflows to raise total coverage toward 80% | Lower | In progress | Phase A-C complete: +98 tests across 8 work streams; coverage 53%→56%; dead-code modules archived; external_port_mapper, rack_diagram, health_checker, tool_manager, script_runner, workflows augmented |
+| TSE-11 | **Tests write into the real data folder.** `test_app.py::TestSR1ReporterTunnelAddressPlumbing::test_no_tech_port_omits_tunnel_address` creates `clusters/MagicMock-…` folders (the mocked `get_cluster_info()` becomes the cluster key); 4 tests in `test_advanced_ops.py` (`TestWorkflowLifecycle`, `TestRunStep`) and 3 in `test_workflow_cleanup_contract.py` (`TestAdvancedOpsRunsCleanup`) rewrite `clusters/unknown-cluster/cluster.json`; `test_port_mapper.py::TestExternalPortMapperImport::test_parse_cumulus_mac_table` writes a verbose log into `logs/`. | Low | Planned | Found 2026-12-18 during NET-7 with a per-test snapshot of `clusters/`, `logs/`, `output/` and `reports/`; already on `develop`. Fix: point `get_data_dir` (both `utils` and `app`) at a temp folder for these tests, or an autouse fixture, plus a guard test that the suite leaves the repo data folders unchanged. Leaked folders were cleared from both checkouts with owner approval. |
 
 ---
 
