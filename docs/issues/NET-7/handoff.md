@@ -40,7 +40,17 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 - **Owner decision 2026-12-17 (done in `da6fca2`):** when the downloaded tool is not audited, step 1 deploys the
   audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
   `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.
-- **N12 (owner):** lab run on a cluster with LLDP active; sanitized output into `tests/fixtures/vnetmap_lldp/`;
+- **N12 first run (2026-12-18, selab-var-203):** LLDP and Auto (no switch password) mapped only
+  `se-arrow-cb3-cn-3`; vnetmap with switch login mapped all 5 nodes. Read-only node check: `lldpd` is installed,
+  enabled and running only on 172.16.3.9; the other four have `lldpad` installed but disabled, no `lldpd`, no LLDP
+  process. The tool and parser were correct; the gap was that a partial map looked complete (no warning, diagram
+  PASS). Owner decisions: report partial coverage in PR #58; Auto keeps the partial LLDP map with warnings; do not
+  change the nodes. Fixed with unmapped nodes in the step results, a Port Mapping note, a Network Diagram line and
+  an amber "incomplete (X of Y nodes mapped)" banner, LLDP source only. Lab capture sanitized into
+  `tests/fixtures/vnetmap_lldp/partial_coverage_show_mapping.txt`. Side finding: the landing CNode (172.16.3.7) has
+  stale SSH host keys for 172.16.3.7/.8, so `clush` prints a host-key warning on stderr; our parsing reads stdout
+  first and is unaffected.
+- **N12 still open (owner):** a run where LLDP is already running on every node, to show LLDP and vnetmap agree;
   re-run `clush -a` coverage. Run sheet (credentials go in the browser only; the CLI has no LLDP source):
   1. Start the NET-7 build from the repo root so `config/config.yaml` loads:
      `cd ~/asbuilt-net7 && source venv/bin/activate && python3 src/main.py` (from `src/` it falls back to defaults).
