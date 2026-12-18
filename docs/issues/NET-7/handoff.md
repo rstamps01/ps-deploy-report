@@ -6,7 +6,7 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 
 ## State
 
-- Worktree `~/asbuilt-net7`, branch `feature/NET-7-vnetmap-lldp`, pushed. No PR yet.
+- Worktree `~/asbuilt-net7`, branch `feature/NET-7-vnetmap-lldp`, pushed; open as PR #58.
 - N1–N10 committed (`b528a1f`, `9c4cfbe`, `f026f2f`, `18cb907`, `79529b9`, `6feefe0`, `ab37ea0`), review fixes
   `82b9ab7`, no-write rework `30f5c7d` (owner rule `cluster-safety-18`).
 - `origin/develop` merged in (`65a9b3c`, 2026-12-17): wave A (FR-10, FR-11, TP-4, HCF-3) and SAFE-1. Only
@@ -31,7 +31,8 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
 - **N11 done:** [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58) to `develop`. bugbot and
   security-review found no blockers; fixed in `afb9ce9` (tool output can only make the guard fail; the
   not-audited error names the refused version; developer-mode One-Shot sends the configured source).
-  Watch CI (the hung-tool `timeout` test runs only on Linux) and the manual UI check for the source select.
+  CI green on `74d3ace`. Manual UI check of the source select passed 2026-12-18 (38/38, Reporter, Test Suite,
+  Advanced Config, developer One-Shot): [`evidence/ui-check-2026-12-18.md`](evidence/ui-check-2026-12-18.md).
 - **Owner decision 2026-12-17 (bugbot):** Auto also falls back to LLDP when vnetmap skips before any switch
   login (Ethernet with no switches in VMS, or a node network config vnetmap can't parse). vnetmap step 2 sets
   `skipped_before_switch_login`; `topology_source.port_map_outcome` picks the outcome for the Reporter job and
