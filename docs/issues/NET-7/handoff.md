@@ -41,7 +41,17 @@ tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md
   audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
   `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.
 - **N12 (owner):** lab run on a cluster with LLDP active; sanitized output into `tests/fixtures/vnetmap_lldp/`;
-  re-run `clush -a` coverage.
+  re-run `clush -a` coverage. Run sheet (credentials go in the browser only; the CLI has no LLDP source):
+  1. Start the NET-7 build from the repo root so `config/config.yaml` loads:
+     `cd ~/asbuilt-net7 && source venv/bin/activate && python3 src/main.py` (from `src/` it falls back to defaults).
+  2. Click the **Update Tools** tile (top right), then the update button. Confirm the cached
+     `output/tools/vnetmap_lldp.py` matches the audited pin (done 2026-12-18: `59dd5262…`).
+  3. Connection Settings: cluster IP, VMS and node credentials; leave Switch Password empty.
+  4. Reporter, Run Vnetmap on, source **LLDP from nodes**, Generate. Then again with **Auto** (expect the LLDP
+     fallback log line).
+  5. The agent then reads the step logs (switch_mapping.json unchanged, temp folder removed, per-node coverage),
+     the report's source line and diagram, sanitizes `show-mapping` into fixtures and adds parser tests.
+  If readiness fails, note whether the cluster has `lldpad` or `lldpd`; never pass `-f`.
 - Known limits: with the LLDP source, Tier 3 health checks still SSH to switches when a switch password is given
   (README and tooltip say so). The real-tool test stops at the tool's readiness check (empty `clush` output);
   the mapping-file redirect is proven in-process on the real module, not end to end.
