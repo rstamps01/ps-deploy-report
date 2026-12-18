@@ -1,73 +1,77 @@
-# Handoff: critical fixes + NET-7 vnetmap_lldp (2026-11-10, 18:30 PT)
+# Handoff: NET-7 vnetmap_lldp — N11 (PR) and N12 (lab) (2026-12-17)
 
-Start here for the planning chat. Code and git outrank this file. Project state: [`../../BRIEF.md`](../../BRIEF.md). Feature assessment: [`spec.md`](spec.md).
+Start here. Code and git outrank this file. Plan: [`plan.md`](plan.md) (Design 2, 7–9); spec: [`spec.md`](spec.md);
+tasks: [`tasks.md`](tasks.md); changelog fragment: [`changelog.md`](changelog.md). Release context:
+[`../v1.6.3/handoff.md`](../v1.6.3/handoff.md). Owner decisions: `docs/DECISIONS.md` 2026-11-11, 2026-12-16, 2026-12-17.
 
-## Owner request (verbatim)
+## State
 
-> Switch to plan mode and develop a plan to implement critical fixes along with adding support for vnetmap_lldp and associated lldp related scripts required to replace default vnetmap functionality to generate port map and logical network diagram.
+- Worktree `~/asbuilt-net7`, branch `feature/NET-7-vnetmap-lldp`, pushed; open as PR #58.
+- N1–N10 committed (`b528a1f`, `9c4cfbe`, `f026f2f`, `18cb907`, `79529b9`, `6feefe0`, `ab37ea0`), review fixes
+  `82b9ab7`, no-write rework `30f5c7d` (owner rule `cluster-safety-18`).
+- `origin/develop` merged in (`65a9b3c`, 2026-12-17): wave A (FR-10, FR-11, TP-4, HCF-3) and SAFE-1. Only
+  conflict was `tasks.md`; TP-4's per-cluster bundler/scanner and NET-7's dual-prefix globbing merged cleanly.
+- Review follow-ups on `30f5c7d` done in `1bb397e` and `d96309e` (`1bb397e` independently reviewed, no blockers;
+  `d96309e` applies that review):
+  - Wrapper pins the audited bytes (`AUDITED_TOOL_SHA256`, v1.0.1 `59dd5262…`, checked against the published
+    file) and executes exactly the bytes it hashed; checks `LOG_DIR == ~/logs` too.
+  - `ulimit -c 0; cd <run_dir> && timeout -k 10 840 python3 -B -I -c …`; 840 + 10 + 30 s connect < 900 s.
+  - Guard: `stat -c '%s %y %z %i %a %u:%g'` and `sha256sum`, each `|| echo FPERR`; `guard-unknown` and a missing
+    marker now fail step 3.
+  - Clean Up runs `build_stop_tool_command` (bracketed `pkill -f` pattern that cannot match its own shell; TERM,
+    then KILL) before `rm -rf`. mktemp takes the last matching line. `wget` gets `--no-hsts` only when supported.
+  - Step 1 tells per-step UI users to finish with Clean Up.
+- Tests: real audited tool against a fake `clush` with a temp HOME (exact files created: the tool and its log);
+  failing `stat` / `sha256sum`, unreadable file, executed `pkill`, hung tool under `timeout` (Linux only), cancel
+  between steps (`[1, 6]`). macOS runs use test-only stand-ins for GNU `stat`/`timeout`.
+- `bash scripts/quality-gate.sh` green (coverage 76%).
 
-Cost measurement (PIPE-T4) is paused: the cursor-budget-report tool needs changes first. Don't spend effort on it.
+## Next
 
-## How to run the planning chat
+- **N11 done:** [PR #58](https://github.com/rstamps01/ps-deploy-report/pull/58) to `develop`. bugbot and
+  security-review found no blockers; fixed in `afb9ce9` (tool output can only make the guard fail; the
+  not-audited error names the refused version; developer-mode One-Shot sends the configured source).
+  CI green on `74d3ace`. Manual UI check of the source select passed 2026-12-18 (38/38, Reporter, Test Suite,
+  Advanced Config, developer One-Shot): [`evidence/ui-check-2026-12-18.md`](evidence/ui-check-2026-12-18.md).
+- **Owner decision 2026-12-17 (bugbot):** Auto also falls back to LLDP when vnetmap skips before any switch
+  login (Ethernet with no switches in VMS, or a node network config vnetmap can't parse). vnetmap step 2 sets
+  `skipped_before_switch_login`; `topology_source.port_map_outcome` picks the outcome for the Reporter job and
+  One-Shot, and `lldp_fallback_reason` words the log line. The vnetmap source still never falls back.
+- **Owner decision 2026-12-17 (done in `da6fca2`):** when the downloaded tool is not audited, step 1 deploys the
+  audited copy from the local tool cache; Update Tools keeps an audited cached copy. The pin lives in
+  `ToolManager.TOOLS["vnetmap_lldp.py"]["audited_sha256"]`. The CI real-tool test still skips on a mismatch.
+- **N12 first run (2026-12-18, selab-var-203):** LLDP and Auto (no switch password) mapped only
+  `se-arrow-cb3-cn-3`; vnetmap with switch login mapped all 5 nodes. Read-only node check: `lldpd` is installed,
+  enabled and running only on 172.16.3.9; the other four have `lldpad` installed but disabled, no `lldpd`, no LLDP
+  process. The tool and parser were correct; the gap was that a partial map looked complete (no warning, diagram
+  PASS). Owner decisions: report partial coverage in PR #58; Auto keeps the partial LLDP map with warnings; do not
+  change the nodes. Fixed with unmapped nodes in the step results, a Port Mapping note, a Network Diagram line and
+  an amber "incomplete (X of Y nodes mapped)" banner, LLDP source only. Lab capture sanitized into
+  `tests/fixtures/vnetmap_lldp/partial_coverage_show_mapping.txt`. Side finding: the landing CNode (172.16.3.7) has
+  stale SSH host keys for 172.16.3.7/.8, so `clush` prints a host-key warning on stderr; our parsing reads stdout
+  first and is unaffected.
+- **N12 still open (owner):** a run where LLDP is already running on every node, to show LLDP and vnetmap agree;
+  re-run `clush -a` coverage. Run sheet (credentials go in the browser only; the CLI has no LLDP source):
+  1. Start the NET-7 build from the repo root so `config/config.yaml` loads:
+     `cd ~/asbuilt-net7 && source venv/bin/activate && python3 src/main.py` (from `src/` it falls back to defaults).
+  2. Click the **Update Tools** tile (top right), then the update button. Confirm the cached
+     `output/tools/vnetmap_lldp.py` matches the audited pin (done 2026-12-18: `59dd5262…`).
+  3. Connection Settings: cluster IP, VMS and node credentials; leave Switch Password empty.
+  4. Reporter, Run Vnetmap on, source **LLDP from nodes**, Generate. Then again with **Auto** (expect the LLDP
+     fallback log line).
+  5. The agent then reads the step logs (switch_mapping.json unchanged, temp folder removed, per-node coverage),
+     the report's source line and diagram, sanitizes `show-mapping` into fixtures and adds parser tests.
+  If readiness fails, note whether the cluster has `lldpad` or `lldpd`; never pass `-f`.
+- Known limits: with the LLDP source, Tier 3 health checks still SSH to switches when a switch password is given
+  (README and tooltip say so). The real-tool test stops at the tool's readiness check (empty `clush` output);
+  the mapping-file redirect is proven in-process on the real module, not end to end.
 
-1. Switch to Plan mode. This is a new feature, so the Superpowers `brainstorming` step applies.
-2. Run `python3 scripts/context-pack.py NET-7` (writes `docs/issues/NET-7/context.md`), then read `spec.md` in full (5.7 KB).
-3. Plans with more than 3 to-dos: hand each to-do to a subagent with the brief, the to-do and its file list (`AGENTS.md`, Working efficiently).
-4. Ask the owner the open questions below before writing the final plan.
+## Gotchas
 
-## Working tree
-
-FR-16 is merged to `develop` ([PR #49](https://github.com/rstamps01/ps-deploy-report/pull/49), `92f3669`); the owner's lab re-run (T8) is still pending. The main checkout `~/vast-asbuilt-reporter` is on `develop` with a clean tree. Do NET-7 work in its own worktree so the two branches never share a checkout:
-
-`git worktree add -b feature/NET-7-vnetmap-lldp ../asbuilt-net7 origin/develop`
-
-Never `git checkout`, `git stash` or `git commit -a` in a checkout another chat is using. On 2026-11-10 a branch switch in the shared tree carried uncommitted FR-16 work into a docs commit (PR #46, closed; nothing lost; backup bundle in `~/git-backups/`).
-
-## Critical fixes: candidates (confirm scope with the owner)
-
-| ID | Item | Priority | State |
-| --- | --- | --- | --- |
-| FR-16 | vperfsanity Step 4 output stalls, then floods and freezes Chrome | P0, v1.6.3 blocker | **Merged (PR #49).** Lab re-run (T8) before v1.6.3. Don't re-plan it. |
-| HCF-3 | Critical alarms only produce a warning (17 critical/major alarms gave a warning in one field run) | P1 | Planned |
-| FR-7 | vperfsanity background runner (builds on FR-16) | P1 | Planned |
-| DRV-1, RCS-1–5 | Report-content features (drive inventory, friendly model names, RLR count, metadata triplication, 1-strip, vperfsanity figure) | P1 | Planned; enhancements, not fixes |
-
-`docs/TODO-ROADMAP.md` "Release blockers" (line ~47) and "Next steps" (line ~293) are the authoritative lists. Grep them; don't read the whole file.
-
-## NET-7: what exists today
-
-- **Spec** (`spec.md`) sections: Problem, Hard guardrails, What vnetmap_lldp produces, Gap analysis against the vnetmap topology rows, Supplemental LLDP scripts (Confluence 5491851319), Scope when implemented, Acceptance.
-- **Hard guardrails (non-negotiable):**
-  - never disable, stop, install, enable or start `lldpad` or `lldpd`
-  - check readiness read-only (`systemctl is-active`, plus the tool's own `LLDP service status` line)
-  - run only `--operation show-mapping` and `dry-run`; never offer `ifdown` or `ifup`
-  - field output is never committed; fixtures use ACME and documentation-range IPs (GOV-1)
-- **Design in the spec:** a new `VNetMapLLDPParser` that emits the existing topology-row contract, so the current port mapper and diagram render it unchanged.
-  - Gaps: switch IP (only the name is known), MAC and network side (derive from subnet), inter-switch links (not discoverable from nodes).
-  - The Confluence tcpdump and `nw_check.sh` scripts are optional enrichment (switch IP, MAC, fabric).
-- **Tool delivery:** `src/tool_manager.py` downloads `vnetmap.py` from `https://vastdatasupport.blob.core.windows.net/support-tools/main/support/vnetperf/vnetmap.py`. `vnetmap_lldp.py` is in the same `support/vnetperf/` folder but not yet in Update Tools. No local copy exists (`output/tools/` has `vnetmap.py`, `mlnx_switch_api.py`, `vast_support_tools.py`, the vperfsanity tarball).
-- **Confluence:** [How to run vnetmap_lldp](https://vastdata.atlassian.net/wiki/spaces/CS/pages/7347404806/How+to+run+vnetmap_lldp), [Use LLDP as an alternative to vnetmap](https://vastdata.atlassian.net/wiki/spaces/CS/pages/5491851319/Use+LLDP+as+an+alternative+to+vnetmap+to+scan+for+switch+connectivity). Fetch the outline first.
-- **Code areas (vnetmap path):**
-  - workflow, parsing, mapping and diagram: `src/workflows/vnetmap_workflow.py`, `src/vnetmap_parser.py`, `src/external_port_mapper.py`, `src/enhanced_port_mapper.py`, `src/network_diagram_v2.py`
-  - tooling and output: `src/tool_manager.py`, `src/result_bundler.py`, `src/oneshot_runner.py`, `src/app.py`, `src/data_extractor.py`, `src/report_builder.py` (over 1,000 lines; grep it)
-  - templates: `frontend/templates/reporter.html`, `advanced_ops.html`
-  - config: `config/config.yaml.template` (`run_vnetmap`, `include_prior_vnetmap`)
-  - tests: `test_vnetmap_*`, `test_e2e_vnetmap_diagram.py`, `test_external_port_mapper.py`, `test_port_mapper.py`, `test_network_diagram_v2.py`, `test_tool_manager.py`, `test_workflows.py`
-  - earlier plans: `docs/plans/vnetmap_+_network_diagram_d3e4b87f.plan.md`, `docs/plans/vnetmap_and_log-bundle_teleport_fixes_e9a4abc3.plan.md`
-- **Overlap with FR-16 (PR #49):** FR-16 changes `src/app.py`, `src/oneshot_runner.py`, `src/advanced_ops.py`, `src/utils/ssh_adapter.py`, `src/utils/logger.py`, `reporter.html` and `advanced_ops.html`. #49 is merged, so branch NET-7 from current `develop`.
-
-## Open questions for the owner
-
-1. **Replace or fall back?** The request says "replace default vnetmap functionality"; the spec says "fallback when there are no switch credentials". Options: LLDP becomes the default with vnetmap optional; LLDP is used automatically when switch credentials are missing; or the operator picks per run.
-2. **Which "associated LLDP scripts"?** `vnetmap_lldp.py` only, or also the Confluence tcpdump / `nw_check.sh` enrichment for switch IP, MAC and fabric?
-3. **Release target:** the spec says v1.7.x; v1.6.3 is gated on FR-16. Does NET-7 ride in v1.6.3 or go to v1.7.0?
-4. **Critical fixes scope:** FR-16 is already in progress. Is HCF-3 in? Anything from field feedback not in the register?
-5. **Lab access:** a cluster with `lldpd` running on the nodes, and real `show-mapping` output (sanitized) for fixtures.
-
-## Next agent actions
-
-Planning is done (2026-11-11). The open questions above are answered in `docs/DECISIONS.md` (2026-11-11) and
-[`plan.md`](plan.md). The worktree exists.
-
-1. Read [`../v1.6.3/plan.md`](../v1.6.3/plan.md), [`plan.md`](plan.md) and [`tasks.md`](tasks.md).
-2. `start-work`, then `implement-change` per to-do (workers A–C in `plan.md`). Ship tests with every feature and a failing-first regression test with every bug fix.
+- `~/Downloads/vnetmap-lldp-output.txt` is a real customer capture: format reference only, never copied into git.
+- Never pass `-f`; never touch lldpd/lldpad or interfaces.
+- `bugbot` / `security-review` subagents diff against a stale base; use a `generalPurpose` reviewer on
+  `git diff develop...HEAD` instead.
+- App helpers that read the data dir must use `app.get_data_dir`; tests patch both `utils.get_data_dir` and
+  `app.get_data_dir`.
+- NET-7 is a behavior change; the v1.6.3 release notes must name it (see `changelog.md` "Changed").

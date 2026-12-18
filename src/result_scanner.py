@@ -591,12 +591,14 @@ class ResultScanner:
         scripts_dir = scope.scripts
         if not scripts_dir.exists():
             return
-        for f in scripts_dir.glob("vnetmap_results_*.json"):
+        json_files = [*scripts_dir.glob("vnetmap_results_*.json"), *scripts_dir.glob("vnetmap_lldp_results_*.json")]
+        text_files = [*scripts_dir.glob("vnetmap_output_*.txt"), *scripts_dir.glob("vnetmap_lldp_output_*.txt")]
+        for f in json_files:
             cip = scope.cluster_ip_override or json_cluster_ip(f) or filename_ip(f) or ""
             if cluster_ip and cip != cluster_ip:
                 continue
             out.append(self._make_entry(f, cip, "vnetmap", scope.cluster_key or ""))
-        for f in scripts_dir.glob("vnetmap_output_*.txt"):
+        for f in text_files:
             cip = scope.cluster_ip_override or filename_ip(f) or ""
             if cluster_ip and cip != cluster_ip:
                 continue

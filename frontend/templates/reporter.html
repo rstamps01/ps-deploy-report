@@ -204,6 +204,11 @@
                             <input type="checkbox" id="rptRunVnetmap" checked>
                             <span class="oneshot-item-name">Run Vnetmap <span class="info-icon" title="Run the VAST vnetmap topology tool before report generation for fresh port mapping and diagram data. Requires node SSH credentials.">&#9432;</span></span>
                         </label>
+                        <select id="rptVnetmapSource" class="vnetmap-source-select" aria-label="Port map source" title="Port map source. Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, when the login fails on every switch, or when vnetmap skips before any switch login (for example, no switches in VMS). LLDP builds the port map without switch login and needs LLDP already running on the nodes.">
+                            <option value="auto">Auto</option>
+                            <option value="vnetmap">vnetmap (switch login)</option>
+                            <option value="lldp">LLDP from nodes</option>
+                        </select>
                         <span id="vnetmapStatus" class="vnetmap-status-badge" style="display: none;"></span>
                     </div>
                     <label class="oneshot-item">
@@ -886,6 +891,11 @@
     outline: none; border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(56,139,253,0.15);
 }
+.vnetmap-source-select {
+    width: auto; padding: 0.25rem 0.5rem; font-size: 0.85rem;
+    background: var(--bg-input); color: var(--text-primary);
+    border: 1px solid var(--border-color); border-radius: 4px;
+}
 
 /* --- Validation results --- */
 .validation-header { font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }
@@ -1167,6 +1177,7 @@ function saveUIState() {
             rptRunReporter: document.getElementById('rptRunReporter').checked,
             rptHealthCheck: document.getElementById('rptHealthCheck').checked,
             rptRunVnetmap: document.getElementById('rptRunVnetmap').checked,
+            rptVnetmapSource: document.getElementById('rptVnetmapSource').value,
             oneShotPreValidation: document.getElementById('oneShotPreValidation').checked
         };
         var proxyJump = document.getElementById('proxyJumpToggle');
@@ -1254,6 +1265,9 @@ async function applySavedUIState(saved) {
     var vpSub = document.getElementById('vipPoolSubField');
     var vpCb = document.querySelector('.oneshot-op-checkbox[value="vperfsanity"]');
     if (vpSub && vpCb) vpSub.style.display = vpCb.checked ? '' : 'none';
+    var vnSrcSub = document.getElementById('vnetmapSourceSubField');
+    var vnCb = document.querySelector('.oneshot-op-checkbox[value="vnetmap"]');
+    if (vnSrcSub && vnCb) vnSrcSub.style.display = vnCb.checked ? '' : 'none';
     if (saved.connSettingsCollapsed === true) {
         collapseCredentials();
     }
@@ -1277,6 +1291,7 @@ async function applySavedUIState(saved) {
         if (saved.rptRunReporter !== undefined) document.getElementById('rptRunReporter').checked = saved.rptRunReporter;
         if (saved.rptHealthCheck !== undefined) document.getElementById('rptHealthCheck').checked = saved.rptHealthCheck;
         if (saved.rptRunVnetmap !== undefined) document.getElementById('rptRunVnetmap').checked = saved.rptRunVnetmap;
+        if (saved.rptVnetmapSource) document.getElementById('rptVnetmapSource').value = saved.rptVnetmapSource;
     }
     if (!defaultsChanged && saved.oneShotPreValidation !== undefined) {
         document.getElementById('oneShotPreValidation').checked = saved.oneShotPreValidation;
@@ -2635,20 +2650,26 @@ async function runReporterGenerate(creds, includeHealth) {
     try { manualPlacements = JSON.parse(document.getElementById('rptManualPlacements').value || '[]'); } catch(e) {}
 
     var doVnetmap = document.getElementById('rptRunVnetmap');
+    var sourceEl = document.getElementById('rptVnetmapSource');
+    var runVnetmap = !!(doVnetmap && doVnetmap.checked);
+    var vnetmapSource = (sourceEl && runVnetmap) ? sourceEl.value : 'auto';
     var useDefaultsEl = document.getElementById('useDefaultCreds');
     var useDefaults = useDefaultsEl ? useDefaultsEl.checked : false;
+    // NET-7: an LLDP port map needs only node credentials.
+    var portMapCreds = creds.node_password && (creds.switch_password || (runVnetmap && vnetmapSource !== 'vnetmap'));
     var payload = Object.assign({}, creds, {
         switch_placement: switchPlacement,
         manual_placements: JSON.stringify(manualPlacements),
         manual_switch_ips: JSON.stringify(rptManualSwitchIps),
         include_health_check: includeHealth ? '1' : '',
-        enable_port_mapping: (creds.switch_password && creds.node_password) ? 'on' : '',
+        enable_port_mapping: portMapCreds ? 'on' : '',
         proxy_jump: creds.proxy_jump ? 'on' : '',
         tech_port: creds.tech_port ? 'on' : '',
         teleport: creds.teleport ? 'on' : '',
         teleport_node: creds.teleport_node || '',
         teleport_user: creds.teleport_user || 'vastdata',
         run_vnetmap: (doVnetmap && doVnetmap.checked) ? '1' : '',
+        vnetmap_source: vnetmapSource,
         // RM-13: relay the Autofill Password checkbox so /generate can
         // expand the single switch_password into the full candidate
         // list (UI -> config -> env -> built-in VAST/Cumulus defaults).
@@ -2812,6 +2833,10 @@ function applyReporterDefaults() {
         var el = document.getElementById('rptRunVnetmap');
         if (el) el.checked = !!rd.run_vnetmap;
     }
+    if (rd.vnetmap_source) {
+        var srcEl = document.getElementById('rptVnetmapSource');
+        if (srcEl) srcEl.value = rd.vnetmap_source;
+    }
 }
 
 async function populateOneShotChecklist() {
@@ -2831,6 +2856,8 @@ async function populateOneShotChecklist() {
         container.innerHTML = '';
         data.workflows.forEach(function(wf) {
             if (!wf.enabled) return;
+            // NET-7: LLDP runs through the vnetmap item's port map source below.
+            if (wf.id === 'vnetmap_lldp') return;
             var defaultOn = (CFG_DEFAULTS[wf.id] !== undefined) ? CFG_DEFAULTS[wf.id] : true;
             var label = document.createElement('label');
             label.className = 'oneshot-item';
@@ -2850,6 +2877,23 @@ async function populateOneShotChecklist() {
                 var vpCb = label.querySelector('input');
                 vpCb.addEventListener('change', function() {
                     var sf = document.getElementById('vipPoolSubField');
+                    if (sf) sf.style.display = this.checked ? '' : 'none';
+                });
+            }
+            if (wf.id === 'vnetmap') {
+                var srcSub = document.createElement('div');
+                srcSub.className = 'oneshot-sub-field';
+                srcSub.id = 'vnetmapSourceSubField';
+                srcSub.style.display = defaultOn ? '' : 'none';
+                srcSub.innerHTML = '<label for="oneShotVnetmapSource">Port map source</label>' +
+                    '<select id="oneShotVnetmapSource" class="vnetmap-source-select" title="Auto: vnetmap (switch login) when a switch password is given; LLDP from the nodes when it is not, when the login fails on every switch, or when vnetmap skips before any switch login.">' +
+                    '<option value="auto">Auto</option>' +
+                    '<option value="vnetmap">vnetmap (switch login)</option>' +
+                    '<option value="lldp">LLDP from nodes</option></select>';
+                container.appendChild(srcSub);
+                srcSub.querySelector('select').value = CFG_DEFAULTS.vnetmap_source || 'auto';
+                label.querySelector('input').addEventListener('change', function() {
+                    var sf = document.getElementById('vnetmapSourceSubField');
                     if (sf) sf.style.display = this.checked ? '' : 'none';
                 });
             }
@@ -2909,8 +2953,11 @@ async function startOneShot() {
     var manualPlacements = [];
     try { manualPlacements = JSON.parse(document.getElementById('rptManualPlacements').value || '[]'); } catch(e) {}
     var switchPlacement = document.getElementById('rptSwitchPlacement').value;
+    var osSourceEl = document.getElementById('oneShotVnetmapSource');
+    var oneShotVnetmapSource = (osSourceEl && selectedOps.indexOf('vnetmap') !== -1) ? osSourceEl.value : 'auto';
     _pendingOneShotPayload = Object.assign({}, creds, {
         selected_ops: selectedOps,
+        vnetmap_source: oneShotVnetmapSource,
         include_report: includeReport,
         include_health: includeHealth,
         use_default_creds: document.getElementById('useDefaultCreds').checked,
@@ -2943,6 +2990,7 @@ async function startOneShot() {
         try {
             var valPayload = Object.assign({}, creds, {
                 selected_ops: selectedOps,
+                vnetmap_source: oneShotVnetmapSource,
                 include_health: includeHealth,
                 use_default_creds: document.getElementById('useDefaultCreds').checked
             });
@@ -3342,6 +3390,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         saveUIState();
     });
     document.getElementById('rptRunVnetmap').addEventListener('change', function() {
+        saveUIState();
+    });
+    document.getElementById('rptVnetmapSource').addEventListener('change', function() {
         saveUIState();
     });
     document.getElementById('clusterIp').addEventListener('blur', function() {

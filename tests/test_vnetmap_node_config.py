@@ -51,14 +51,14 @@ def _workflow():
     return wf
 
 
-def _generate(wf, local_cfg, ini_result, net_type="ETH"):
+def _generate(wf, local_cfg, ini_result, net_type="ETH", switch_ips=("10.0.0.10", "10.0.0.11")):
     def _ssh(host, user, password, command, **kwargs):
         if "configure_network" in command:
             return ini_result
         return (0, local_cfg, "")
 
     with patch("workflows.vnetmap_workflow.run_ssh_command", side_effect=_ssh), patch.object(
-        wf, "_get_switch_ips_from_api", return_value=["10.0.0.10", "10.0.0.11"]
+        wf, "_get_switch_ips_from_api", return_value=list(switch_ips)
     ), patch.object(wf, "_resolve_network_type", return_value=net_type):
         return wf._step_generate_export_commands()
 
@@ -82,8 +82,17 @@ def test_config_missing_data_vlan_is_skipped_with_reason():
     result = _generate(wf, CDBOX_CFG, (0, NO_VLAN_INI, ""))
     assert result["success"] is False
     assert result.get("skipped") is True
+    assert result.get("skipped_before_switch_login") is True
     assert "data_vlan" in result["message"]
     assert "vnetmap_command" not in wf._step_data
+
+
+def test_ethernet_without_switches_in_vms_is_skipped_before_switch_login():
+    wf = _workflow()
+    result = _generate(wf, CDBOX_CFG, (0, GOOD_INI, ""), switch_ips=())
+    assert result.get("skipped") is True
+    assert result.get("skipped_before_switch_login") is True
+    assert "No switches registered in VMS" in result["message"]
 
 
 def test_spaced_ini_keys_are_treated_as_unparseable():

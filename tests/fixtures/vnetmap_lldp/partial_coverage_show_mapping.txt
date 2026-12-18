@@ -1,0 +1,53 @@
+
+================================================================================
+  VAST Network Mapping and Switch Maintenance Tool
+================================================================================
+Operation: Mapping network connections
+Performance settings: max_workers=20, fanout=32, batch_size=50
+Checking LLDP installation (this may take a moment)...
+LLDP service status: 5 active, 10 inactive
+Reading node port configuration...
+Found 5 nodes with 10 total network ports
+Looking for connections to switches: all
+Pre-fetching hostnames...
+
+Processing 10 node-port pairs across 1 batches...
+Overall Progress: |------------------------------| 0.0% [0/10] Complete - ETA: calculating...Batch 1/1: |██████████████████████████████| 100.0% [10/10] Complete - ETA: 0m 0sCompleted in 0m 1s                                                            
+Completed in 0m 1s                                                            
+
+Found 2 connection(s)
+
+Per-Switch Connection Breakdown:
+
++-------------+-------------------+-----------------+
+| Switch Name | Total Connections | Connected Nodes |
++-------------+-------------------+-----------------+
+| ACME-SW-01  | 1                 | 1               |
+| ACME-SW-02  | 1                 | 1               |
++-------------+-------------------+-----------------+
+
+Connections for switch: ACME-SW-01
++----------+------------+-----------+---------------+-------------+
+| Hostname | Node       | Port      | IPs           | Switch Port |
++----------+------------+-----------+---------------+-------------+
+| acme-cn3 | 192.0.2.13 | enp67s0f1 | 198.51.100.13 | swp13       |
++----------+------------+-----------+---------------+-------------+
+
+Connections for switch: ACME-SW-02
++----------+------------+-----------+--------------+-------------+
+| Hostname | Node       | Port      | IPs          | Switch Port |
++----------+------------+-----------+--------------+-------------+
+| acme-cn3 | 192.0.2.13 | enp67s0f0 | 203.0.113.13 | swp13       |
++----------+------------+-----------+--------------+-------------+
+
+LLDP Connection Mapping:
++----------+------------+-----------+---------------+------------+-------------+
+| Hostname | Node       | Port      | IPs           | Switch     | Switch Port |
++----------+------------+-----------+---------------+------------+-------------+
+| acme-cn3 | 192.0.2.13 | enp67s0f0 | 203.0.113.13  | ACME-SW-02 | swp13       |
+| acme-cn3 | 192.0.2.13 | enp67s0f1 | 198.51.100.13 | ACME-SW-01 | swp13       |
++----------+------------+-----------+---------------+------------+-------------+
+
+================================================================================
+Operation completed successfully
+================================================================================
