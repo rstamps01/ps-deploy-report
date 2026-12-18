@@ -61,6 +61,32 @@ class TestPortMapSourceNotes:
         assert VastReportBuilder._port_map_source_notes(data) == []
 
 
+_PARTIAL_COVERAGE = {"expected": 5, "mapped": 1, "unmapped": ["cnode-3-7 (acme-cn1)"]}
+
+
+class TestPortMapCoverageNote:
+    def test_diagram_notes_name_partial_lldp_coverage(self):
+        data = dict(_lldp_port_mapping(), node_coverage=_PARTIAL_COVERAGE)
+        notes = VastReportBuilder._port_map_source_notes(data, include_coverage=True)
+        assert "LLDP mapped 1 of 5 nodes; see Port Mapping for the nodes not mapped." in notes
+
+    def test_full_coverage_and_default_have_no_coverage_line(self):
+        full = dict(_lldp_port_mapping(), node_coverage={"expected": 1, "mapped": 1, "unmapped": []})
+        assert not any("mapped" in n for n in VastReportBuilder._port_map_source_notes(full, include_coverage=True))
+        partial = dict(_lldp_port_mapping(), node_coverage=_PARTIAL_COVERAGE)
+        assert not any("mapped" in n for n in VastReportBuilder._port_map_source_notes(partial))
+
+    def test_port_mapping_section_shows_escaped_partial_reason(self):
+        data = dict(
+            _lldp_port_mapping(),
+            node_coverage=_PARTIAL_COVERAGE,
+            partial=True,
+            partial_reason="LLDP mapped 1 of 5 nodes. Not mapped: <cn&7>.",
+        )
+        texts = _texts(VastReportBuilder()._create_port_mapping_section(data, switches=[]))
+        assert "Note: LLDP mapped 1 of 5 nodes. Not mapped: <cn&7>." in texts
+
+
 class TestPortMappingSection:
     def test_lldp_section_has_source_note_and_topology_tables(self):
         content = VastReportBuilder()._create_port_mapping_section(_lldp_port_mapping(), switches=[])

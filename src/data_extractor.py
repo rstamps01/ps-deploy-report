@@ -1662,6 +1662,8 @@ class VastDataExtractor:
             data_source = "Unknown"
             isl_discovered = True
             unregistered_switches: List[Dict[str, Any]] = []
+            node_coverage: Optional[Dict[str, Any]] = None
+            coverage_reason = ""
 
             # --- Path 1a: vnetmap_lldp output (LLDP from nodes, pre-parsed) ---
             if (
@@ -1692,6 +1694,14 @@ class VastDataExtractor:
                 # Node-side LLDP sees only node-to-leaf links.
                 ipl_formatted = []
                 isl_discovered = False
+                node_coverage = self._port_map_node_coverage(enhanced_data["port_map"], list(cnodes) + list(dnodes))
+                if node_coverage and node_coverage["unmapped"]:
+                    coverage_reason = (
+                        f"LLDP mapped {node_coverage['mapped']} of {node_coverage['expected']} nodes. "
+                        f"Not mapped: {', '.join(node_coverage['unmapped'])}. "
+                        "LLDP must be running on every node for a full map; vnetmap (switch login) maps all nodes."
+                    )
+                    self.logger.warning(coverage_reason)
 
             # --- Path 1: Vnetmap output (pre-parsed in app.py) ---
             elif use_vnetmap and "port_mapping_vnetmap" in raw_data:
@@ -1867,8 +1877,9 @@ class VastDataExtractor:
                 "data_source": data_source,
                 "isl_discovered": isl_discovered,
                 "unregistered_switches": unregistered_switches,
-                "partial": external_data.get("partial", False) if external_data else False,
-                "partial_reason": external_data.get("partial_reason", "") if external_data else "",
+                "node_coverage": node_coverage,
+                "partial": bool(coverage_reason) or (external_data.get("partial", False) if external_data else False),
+                "partial_reason": coverage_reason or (external_data.get("partial_reason", "") if external_data else ""),
                 "designation_format": {
                     "node_side": "CB1-CN1-R (CBox-1/CNode-1/Port-A)",
                     "switch_side": "SWA-P12 (Switch-1/Port-12)",
@@ -1921,6 +1932,36 @@ class VastDataExtractor:
             pass
         short = name.split(".", 1)[0]
         return [name, short] if short and short != name else [name]
+
+    @staticmethod
+    def _port_map_node_coverage(
+        port_map: List[Dict[str, Any]], nodes: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Compare the VMS CNodes/DNodes against the nodes present in the port map, by hostname.
+
+        Args:
+            port_map: Enhanced port-map rows (``node_hostname``).
+            nodes: VMS CNodes followed by DNodes (``name``, ``hostname``).
+
+        Returns:
+            ``{"expected", "mapped", "unmapped"}`` with unmapped labels like ``"cnode-3-7 (host)"``,
+            or ``None`` when VMS gives no node hostnames to compare against.
+        """
+        mapped_hosts = {str(r.get("node_hostname") or "").strip().lower() for r in port_map}
+        mapped_hosts.discard("")
+        expected: List[Tuple[str, str]] = []
+        seen = set()
+        for node in nodes:
+            hostname = str(node.get("hostname") or "").strip()
+            if not hostname or hostname.lower() in seen:
+                continue
+            seen.add(hostname.lower())
+            name = str(node.get("name") or "").strip()
+            expected.append((hostname, f"{name} ({hostname})" if name and name != hostname else hostname))
+        if not expected:
+            return None
+        unmapped = [label for hostname, label in expected if hostname.lower() not in mapped_hosts]
+        return {"expected": len(expected), "mapped": len(expected) - len(unmapped), "unmapped": unmapped}
 
     def _resolve_lldp_switch_names(
         self, topology: List[Dict[str, Any]], switches: List[Dict[str, Any]]

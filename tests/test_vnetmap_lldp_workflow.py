@@ -49,6 +49,7 @@ def _mktemp_ssh(rc=0, out=f"{RUN_DIR}\n", remote_hashes=(AUDITED,)):
 
 
 NODES = ["192.0.2.11", "192.0.2.12", "192.0.2.13"]
+PARTIAL_COVERAGE_FIXTURE = Path(__file__).parent / "fixtures" / "vnetmap_lldp" / "partial_coverage_show_mapping.txt"
 
 
 def _row(hostname, interface, switch, port, mgmt="192.0.2.11"):
@@ -481,9 +482,9 @@ class TestCleanup:
 
 
 class TestValidate:
-    def _run(self, workflow, parsed):
+    def _run(self, workflow, parsed, readiness=None):
         workflow._step_data["show_mapping_output"] = "LLDP Connection Mapping:\n"
-        workflow._step_data["readiness"] = {"nodes": NODES}
+        workflow._step_data["readiness"] = readiness or {"nodes": NODES}
         mod = _parser_module(parsed)
         with patch.dict(sys.modules, {"vnetmap_lldp_parser": mod}):
             result = workflow.run_step(4)
@@ -497,13 +498,43 @@ class TestValidate:
             _row("acme-dn1", "enp7s0f0", "ACME-SW-01", "Eth1/13/1", mgmt="192.0.2.12"),
             _row("acme-dn1", "enp7s0f1", "ACME-SW-02", "Eth1/13/1", mgmt="192.0.2.12"),
         ]
-        result = self._run(workflow, _parsed(rows))
+        result = self._run(workflow, _parsed(rows), readiness={"nodes": NODES[:2]})
         assert result["success"] is True
         validation = workflow._step_data["validation_results"]
         assert validation["total_connections"] == 4
         assert validation["switch_names"] == ["ACME-SW-01", "ACME-SW-02"]
         assert validation["under_mapped_nodes"] == []
+        assert validation["unmapped_nodes"] == []
         assert validation["warnings"] == []
+
+    def test_lab_partial_coverage_lists_every_unmapped_node(self, workflow):
+        from vnetmap_lldp_parser import parse_lldp_text
+
+        parsed = parse_lldp_text(PARTIAL_COVERAGE_FIXTURE.read_text())
+        nodes = ["192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.21", "192.0.2.22"]
+        readiness = {"nodes": nodes, "nodes_without_lldp": ["192.0.2.11", "192.0.2.12", "192.0.2.21", "192.0.2.22"]}
+        result = self._run(workflow, parsed, readiness=readiness)
+
+        assert result["success"] is True
+        validation = workflow._step_data["validation_results"]
+        assert validation["nodes_mapped"] == 1
+        assert validation["nodes_checked"] == 5
+        assert validation["unmapped_nodes"] == [
+            {"node": n, "reason": "LLDP not running"} for n in ["192.0.2.11", "192.0.2.12", "192.0.2.21", "192.0.2.22"]
+        ]
+        assert "Node 192.0.2.21: no port mapped (LLDP not running)" in validation["warnings"]
+        assert "1 of 5 node(s)" in result["message"]
+
+    def test_node_with_lldp_but_no_neighbour_is_unmapped(self, workflow):
+        rows = [
+            _row("acme-cn1", "enp7s0f0", "ACME-SW-01", "swp1s0"),
+            _row("acme-cn1", "enp7s0f1", "ACME-SW-02", "swp1s0"),
+        ]
+        readiness = {"nodes": NODES[:2], "nodes_without_lldp": []}
+        self._run(workflow, _parsed(rows), readiness=readiness)
+        validation = workflow._step_data["validation_results"]
+        assert validation["unmapped_nodes"] == [{"node": "192.0.2.12", "reason": "no LLDP neighbour found"}]
+        assert "Node 192.0.2.12: no port mapped (no LLDP neighbour found)" in validation["warnings"]
 
     def test_node_with_one_port_warns_not_fails(self, workflow):
         rows = [

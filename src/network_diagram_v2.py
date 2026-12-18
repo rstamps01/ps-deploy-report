@@ -82,6 +82,7 @@ ISL_NOT_DISCOVERED_LABEL = "Inter-switch links not discovered (LLDP from nodes)"
 # restyle of the lines never changes PASS/FAIL semantics).
 COLOR_VALIDATION_PASS = "#059669"  # emerald green
 COLOR_VALIDATION_FAIL = "#EA4335"  # red
+COLOR_VALIDATION_WARN = "#D97706"  # amber: not every node is in the port map
 COLOR_DEVICE_STROKE = "#2F2042"
 COLOR_CBOX_FILL = "#c8e6f8"
 COLOR_DBOX_FILL = "#ffe0b2"
@@ -464,6 +465,7 @@ class RackCentricDiagramGenerator:
         port_map = port_mapping_data.get("port_map", [])
         ipl_conns = port_mapping_data.get("ipl_connections", [])
         isl_discovered = port_mapping_data.get("isl_discovered", True) is not False
+        node_coverage = port_mapping_data.get("node_coverage")
         switches = hardware_data.get("switches", [])
 
         # IB clusters store the switch identity as a GUID in the port_map's
@@ -627,6 +629,7 @@ class RackCentricDiagramGenerator:
                 page_num=page_idx + 1,
                 total_pages=total_pages,
                 isl_discovered=isl_discovered,
+                node_coverage=node_coverage,
             )
             png_path = out_dir / f"network_topology_p{page_idx + 1}.png"
             self._svg_to_png(svg_content, str(png_path))
@@ -1324,15 +1327,25 @@ class RackCentricDiagramGenerator:
         return False
 
     @staticmethod
-    def _build_validation_banner(miscabling: Dict[str, set]) -> Tuple[str, str]:
+    def _build_validation_banner(
+        miscabling: Dict[str, set], node_coverage: Optional[Dict[str, Any]] = None
+    ) -> Tuple[str, str]:
         """Return ``(banner_text, banner_color)`` for the cabling validation banner.
 
         NET-4:
         - When ``miscabling`` is empty, return the green PASS banner.
         - Otherwise return the red FAIL banner with a count of mis-cabled
           connections (sum of off_subnet set sizes across all switches).
+        NET-7: with no mis-cabling but ``node_coverage`` short of its expected
+        node count, return the amber "incomplete" banner instead of PASS.
         """
         if not miscabling:
+            if node_coverage and node_coverage.get("mapped", 0) < node_coverage.get("expected", 0):
+                return (
+                    f"Cabling validation: incomplete ({node_coverage['mapped']} of "
+                    f"{node_coverage['expected']} nodes mapped)",
+                    COLOR_VALIDATION_WARN,
+                )
             return ("Cabling validation: PASS", COLOR_VALIDATION_PASS)  # green
         count = sum(len(off_subnets) for off_subnets in miscabling.values())
         word = "connection" if count == 1 else "connections"
@@ -1616,6 +1629,7 @@ class RackCentricDiagramGenerator:
         page_num: int = 1,
         total_pages: int = 1,
         isl_discovered: bool = True,
+        node_coverage: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Render a single page SVG and return the XML string.
 
@@ -1723,7 +1737,7 @@ class RackCentricDiagramGenerator:
         miscabled_node_ips: set = set()
         for sw_ip in miscabling:
             miscabled_node_ips.update(self._detect_miscabled_node_ips(sw_ip, port_map))
-        banner_text, banner_color = self._build_validation_banner(miscabling)
+        banner_text, banner_color = self._build_validation_banner(miscabling, node_coverage)
         banner_y = MARGIN + TITLE_H
         banner_tint = self._color_tint(banner_color)
         bw_banner = min(360.0, total_w - 2 * MARGIN)

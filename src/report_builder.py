@@ -4020,7 +4020,7 @@ class VastReportBuilder:
         )
         port_mapping_section = data.get("sections", {}).get("port_mapping", {})
         port_mapping_data = port_mapping_section.get("data", {}) if isinstance(port_mapping_section, dict) else {}
-        for note in self._port_map_source_notes(port_mapping_data):
+        for note in self._port_map_source_notes(port_mapping_data, include_coverage=True):
             content.append(Paragraph(xml_escape(note), overview_style))
         content.append(Spacer(1, 16))
 
@@ -4279,11 +4279,13 @@ class VastReportBuilder:
         return out
 
     @staticmethod
-    def _port_map_source_notes(port_mapping_data: Dict[str, Any]) -> List[str]:
+    def _port_map_source_notes(port_mapping_data: Dict[str, Any], include_coverage: bool = False) -> List[str]:
         """Plain-text lines naming the port-map source and any LLDP switch missing from VMS.
 
         Args:
             port_mapping_data: ``sections.port_mapping.data`` from the extractor.
+            include_coverage: Add a short line when the LLDP map is missing nodes (the Port
+                Mapping section names them in its own note instead).
 
         Returns:
             Lines to render under the section overview (empty when the source is unknown).
@@ -4297,6 +4299,12 @@ class VastReportBuilder:
         for sw in port_mapping_data.get("unregistered_switches") or []:
             if isinstance(sw, dict) and (sw.get("name") or sw.get("mgmt_ip")):
                 notes.append(f"Switch not registered in VMS: {sw.get('name') or sw.get('mgmt_ip')}")
+        coverage = port_mapping_data.get("node_coverage")
+        if include_coverage and isinstance(coverage, dict) and coverage.get("unmapped"):
+            notes.append(
+                f"LLDP mapped {coverage.get('mapped', 0)} of {coverage.get('expected', 0)} nodes; "
+                "see Port Mapping for the nodes not mapped."
+            )
         return notes
 
     def _create_vnetmap_topology_tables(
@@ -4496,7 +4504,7 @@ class VastReportBuilder:
         if port_mapping_data.get("partial") and port_mapping_data.get("partial_reason"):
             content.append(
                 Paragraph(
-                    f"<b>Note:</b> {port_mapping_data['partial_reason']}",
+                    f"<b>Note:</b> {xml_escape(str(port_mapping_data['partial_reason']))}",
                     ParagraphStyle(
                         "PartialNote",
                         parent=overview_style,

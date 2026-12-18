@@ -652,12 +652,24 @@ class VnetmapLLDPWorkflow:
         switch_names = list(parsed.get("switch_names") or sorted({str(r.get("switch_name")) for r in rows}))
         readiness = self._step_data.get("readiness") or {}
 
+        # Readiness names nodes by the address clush uses, which is the tool's "Node" column.
+        mapped_addresses = {str(r.get("node_mgmt_ip")) for r in rows if r.get("node_mgmt_ip")}
+        without_lldp = set(readiness.get("nodes_without_lldp") or [])
+        unmapped = [
+            {"node": n, "reason": "LLDP not running" if n in without_lldp else "no LLDP neighbour found"}
+            for n in readiness.get("nodes", [])
+            if n not in mapped_addresses
+        ]
+        for entry in unmapped:
+            warnings.append(f"Node {entry['node']}: no port mapped ({entry['reason']})")
+
         results = {
             "total_connections": len(rows),
             "nodes_mapped": len(ports_by_node),
             "nodes_checked": len(readiness.get("nodes", [])),
             "ports_by_node": ports_by_node,
             "under_mapped_nodes": sorted(under_mapped),
+            "unmapped_nodes": unmapped,
             "switch_names": switch_names,
             "lldp_service_status": status,
             "operation_failed": bool(parsed.get("operation_failed")),
@@ -677,7 +689,8 @@ class VnetmapLLDPWorkflow:
             self.emit("error", "No LLDP connections found in the show-mapping output.")
             return {"success": False, "message": "No LLDP connections found", "details": "\n".join(warnings)}
 
-        message = f"{len(rows)} connection(s) across {len(ports_by_node)} node(s) and {len(switch_names)} switch(es)"
+        mapped_of = f"{len(ports_by_node)} of {results['nodes_checked']}" if unmapped else f"{len(ports_by_node)}"
+        message = f"{len(rows)} connection(s) across {mapped_of} node(s) and {len(switch_names)} switch(es)"
         if warnings:
             message += f" ({len(warnings)} warning(s))"
         else:

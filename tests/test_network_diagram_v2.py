@@ -23,6 +23,7 @@ from network_diagram_v2 import (
     COLOR_NETWORK_B,
     COLOR_IPL,
     COLOR_VALIDATION_PASS,
+    COLOR_VALIDATION_WARN,
     SUBNET_COLOR_PALETTE,
     PORTRAIT_W,
     MAX_RACKS_PER_PAGE,
@@ -1555,6 +1556,50 @@ class TestNET4MiscablingDetection:
         }
         text, _ = self._banner()(miscabling)
         assert "2" in text
+
+    # NET-7: LLDP from nodes maps only nodes running LLDP.
+    PARTIAL = {"expected": 5, "mapped": 1, "unmapped": ["cnode-3-7 (acme-cn1)"]}
+
+    def test_banner_partial_coverage_is_amber_incomplete(self):
+        text, color = self._banner()({}, self.PARTIAL)
+        assert text == "Cabling validation: incomplete (1 of 5 nodes mapped)"
+        assert color == COLOR_VALIDATION_WARN
+
+    def test_banner_full_coverage_still_passes(self):
+        text, color = self._banner()({}, {"expected": 5, "mapped": 5, "unmapped": []})
+        assert text == "Cabling validation: PASS"
+        assert color == COLOR_VALIDATION_PASS
+
+    def test_banner_miscabling_wins_over_partial_coverage(self):
+        text, color = self._banner()({"10.0.0.153": {"172.16.64"}}, self.PARTIAL)
+        assert "mis-cabled" in text
+        assert color == "#EA4335"
+
+    def test_generate_draws_incomplete_banner_from_node_coverage(self, monkeypatch, tmp_path):
+        svgs: List[str] = []
+        monkeypatch.setattr(
+            RackCentricDiagramGenerator,
+            "_svg_to_png",
+            staticmethod(lambda svg, path, dpi=150: svgs.append(svg)),
+        )
+        port_mapping_data = {
+            "port_map": [_make_port_map_entry("198.51.100.13", "ACME-SW-01", "A", "enp67s0f1", "acme-cn3")],
+            "ipl_connections": [],
+            "data_source": "lldp",
+            "isl_discovered": False,
+            "node_coverage": self.PARTIAL,
+        }
+        hardware_data = {
+            "cboxes": [_make_cbox("acme-cn3", "Rack-1")],
+            "dboxes": [],
+            "eboxes": [],
+            "switches": [{"mgmt_ip": "ACME-SW-01", "hostname": "ACME-SW-01", "name": "ACME-SW-01"}],
+        }
+        RackCentricDiagramGenerator(config={"mode": "detailed"}).generate(
+            port_mapping_data=port_mapping_data, hardware_data=hardware_data, output_dir=str(tmp_path)
+        )
+        assert len(svgs) == 1
+        assert "incomplete (1 of 5 nodes mapped)" in svgs[0]
 
 
 class TestNET2BBezierSwoopRouting:

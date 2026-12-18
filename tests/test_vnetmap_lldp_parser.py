@@ -151,6 +151,19 @@ class TestVNetMapLLDPParser:
         assert {r["network"] for r in result["topology"] if r["switch_name"] == "ACME-SW-02"} == {"B"}
         assert result["cross_connections"] == []
 
+    def test_parse_lab_partial_coverage_fixture(self):
+        # Sanitized from a lab run where LLDP ran on 1 of 5 nodes (NET-7 N12).
+        result = parse_lldp_text(_fixture("partial_coverage_show_mapping.txt"))
+
+        assert result["total_connections"] == 2
+        assert result["switch_names"] == ["ACME-SW-01", "ACME-SW-02"]
+        assert {r["hostname"] for r in result["topology"]} == {"acme-cn3"}
+        assert {r["node_mgmt_ip"] for r in result["topology"]} == {"192.0.2.13"}
+        assert {(r["switch_name"], r["network"]) for r in result["topology"]} == {
+            ("ACME-SW-01", "A"),
+            ("ACME-SW-02", "B"),
+        }
+
     def test_parse_lldp_text_progress_carriage_returns(self):
         text = _fixture("cumulus_show_mapping.txt")
         assert "\r" in text and "█" in text
